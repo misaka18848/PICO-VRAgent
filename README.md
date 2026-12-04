@@ -6,8 +6,9 @@ PICO 4 上的 2D 悬浮 Agent：
 - 语音输入复用系统讯飞输入法（LSPosed hook，程序化开始/停止，**不弹键盘**）；
 - 语音结果通过广播直接送到悬浮窗（不依赖 InputConnection）；
 - TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底；
-- 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`；
-- 工具/危险操作二次确认（M2 待做）。
+- 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
+- 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
+- 工具/危险操作二次确认。
 
 ## 悬浮窗里的语音是怎么工作的
 
@@ -29,7 +30,8 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 - `VOICE_START` 带 `overlay=true` 时，hook 会 **跳过 `dkg.a` 的 commitText**，
   避免把文字输入到背后的其它应用；
 - 识别结果按 IME 自己的 `pgs=apd` 规则累加，`last=true` 后自动发送；
-- 键盘输入不支持（这是用户明确要求的取舍）。
+- 悬浮窗自身不支持键盘输入（这是用户明确要求的取舍）；2D 应用里的输入框
+  仍可通过 `ime_text` / `app_type` 输入中文。
 
 ## 当前状态
 
@@ -40,11 +42,34 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
 | OpenCode Go 流式对话 + 工具调用 | ✅ |
+| 思考强度切换（reasoning_effort） | ✅ |
 | 工具：应用/窗口/媒体/搜索/设备 | ✅ |
 | 读屏（多模态，阅后即删） | ✅ |
+| 中文/UTF-8 输入（讯飞 IME commitText） | ✅ |
+| 本地技能（热加载，无需重打包） | ✅ |
 | 危险操作二次确认 | ✅ |
 | 会话持久化 | ✅ |
 | 手柄快捷键召唤 | ⏳（暂不做） |
+
+## 扩展技能（Skills）
+
+Agent 每次请求都会扫描：
+
+```
+/sdcard/Android/data/com.picoxr.vragent/files/skills/
+```
+
+每个技能一个目录，包含 `SKILL.md`（说明）和可选的 `tools.json` + `scripts/`。
+加新能力只需要 push 文件，不用重新打包。
+
+内置 `app-control` 提供：
+
+- `app_screen`：截取指定 2D 应用（`NS_APP[package]`）窗口；
+- `app_input`：点击/滑动/长按/按键/文本，执行后自动返回新截图；
+- `app_type`：点输入框 + IME 一次提交 UTF-8/中文 + 可选回车，返回新截图。
+
+完整格式见 [`SKILLS.md`](SKILLS.md)；PICO VR 系统操作知识见
+[`PICO_SYSTEM.md`](PICO_SYSTEM.md)。
 
 ## 安装
 
@@ -105,7 +130,7 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 - 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
   漏字或断句错误，请结合上下文推断真实意图。
 - 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 滑杆。
-- 模型、TTS、语速、System Prompt、清空会话等在 ⚙ 设置页。
+- 模型、思考强度、TTS、语速、System Prompt、清空会话等在 ⚙ 设置页。
 
 ## 工具
 
@@ -128,7 +153,12 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 | `get_battery` | 电量/充电状态 |
 | `screenshot` | 截图保存成文件给用户（模型看不到） |
 | `read_screen` | 读取当前屏幕：临时截图发给模型，**拍完立即删文件**，图像只存在于内存且不写入会话 |
+| `ime_text` | 通过讯飞 IME commitText 输入中文/任意 UTF-8（先 tap 输入框） |
+| `list_windows` | 列出打开的 2D 应用窗口（package、displayId、尺寸） |
 | `window_control` | 移动悬浮面板：left/right/up/down/center |
+
+`app-control` 技能还提供 `app_screen` / `app_input` / `app_type` 三个 2D 应用
+截图与控制工具；技能工具是动态加载的，完整说明见 [`SKILLS.md`](SKILLS.md)。
 
 `window_control` 通过 WinBridge 在 system_server 里的广播命令通道
 （`com.picoxr.winbridge.CMD`）修改面板的归一化位置，只对 WinBridge
@@ -226,8 +256,9 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/0.1`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.1.0`、
   `x-opencode-session`（每会话稳定 UUID）
+- 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 
 默认模型：`deepseek-v4.1-flash`。
 
@@ -237,6 +268,11 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 冷启动后如果键盘从未出现过，`app.dkg` 可能还没创建；hook 会退回
   `coz.a(true,true,0)` 直接启动引擎，识别结果仍由 `cpb` 回调广播。
 - 系统 TTS 引擎首次启动会申请权限（已授权后不再弹）；本仓库不附带引擎 APK。
+- OpenCode Go 的 `deepseek-v4.1-flash` 暴露的是 low/high/max 三档，没有 medium；
+  “默认”表示不发送 `reasoning_effort`，由网关决定。
+- 系统键盘在独立的 `NS_INPUT_METHOD` 显示上，2D 应用截图里可能看不到光标/键盘；
+  这是正常的，点完输入框直接调用 `ime_text` / `app_type` 即可。
+- `FLAG_SECURE` / DRM 应用的 `app_screen` 截图可能黑屏。
 - sherpa 兜底的英文（MeloTTS）在 XR2 上较慢（RTF≈3），仅作备用。
 - 手柄快捷键召唤尚未实现。
 - 读屏截图只存在于内存，答完即清；详见“工具”里的 `read_screen`。

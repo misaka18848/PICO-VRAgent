@@ -53,6 +53,8 @@ public final class ImeVoiceBridge {
     public static final String ACTION_RESULT = "com.picoxr.vragent.IME_RESULT";
     /** Broadcast sent to the agent when recognition fails. */
     public static final String ACTION_ERROR = "com.picoxr.vragent.IME_ERROR";
+    /** Commit arbitrary UTF-8 text into the focused app field. */
+    public static final String ACTION_COMMIT = "com.picoxr.vragent.IME_COMMIT";
 
     private static final String TAG = "VrAgentIme";
     private static final Object LOCK = new Object();
@@ -210,6 +212,7 @@ public final class ImeVoiceBridge {
         filter.addAction(ACTION_START);
         filter.addAction(ACTION_STOP);
         filter.addAction(ACTION_CANCEL);
+        filter.addAction(ACTION_COMMIT);
         ctx.registerReceiver(new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -224,6 +227,8 @@ public final class ImeVoiceBridge {
                     }
                     Log.i(TAG, "overlay mode=" + sOverlay);
                     start(cl);
+                } else if (ACTION_COMMIT.equals(action)) {
+                    commitText(intent.getStringExtra("text"));
                 } else if (ACTION_CANCEL.equals(action)) {
                     sOverlay = false;
                     cancel(cl);
@@ -234,6 +239,29 @@ public final class ImeVoiceBridge {
             }
         }, filter);
         Log.i(TAG, "voice receiver registered");
+    }
+
+    /** Commit UTF-8 text (including Chinese) to the focused app input field. */
+    private static void commitText(String text) {
+        if (text == null || text.isEmpty()) return;
+        Object dkg = sDkg;
+        if (dkg == null) {
+            Log.w(TAG, "commitText: keyboard not ready");
+            return;
+        }
+        try {
+            // dkg.a() expects the recogniser's JSON payload, not raw text.
+            org.json.JSONObject payload = new org.json.JSONObject();
+            payload.put("result", text);
+            payload.put("pgs", "");
+            // Let the IME's own commit path run (it targets the focused field).
+            sOverlay = false;
+            XposedHelpers.callMethod(dkg, "a", payload.toString(), Boolean.TRUE);
+            Log.i(TAG, "commitText len=" + text.length());
+        } catch (Throwable t) {
+            Log.e(TAG, "commitText failed", t);
+            XposedBridge.log(t);
+        }
     }
 
     /**

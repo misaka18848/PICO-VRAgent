@@ -49,7 +49,7 @@ public final class AgentOverlay {
     private static final String PREFS = "vragent";
     private static final String KEY_HISTORY = "history";
     private static final String KEY_SESSION = "session_id";
-    private static final int MAX_ROUNDS = 8;
+    private static final int MAX_ROUNDS = 20;
     private static final int MAX_CONTEXT = 30;
 
     // PICO OS UI palette (from com.picovr.settings resources).
@@ -73,8 +73,43 @@ public final class AgentOverlay {
                     + "Use the provided tools to control apps, media, volume, URLs, search and device info. "
                     + "Destructive tools (uninstall_app, clear_app_data, reboot, shutdown, write_setting, delete_file) "
                     + "are confirmed by the user in the UI: call them and wait for the tool result; never claim success first. "
-                    + "To read what is on screen, call read_screen (the temporary screenshot is deleted after use). "
+                    + "To read the VR view use read_screen; for a 2D app window use app_screen "
+                    + "(temporary screenshots are deleted after use). "
                     + "Keep answers short and speakable, in the same language as the user.";
+
+    private static final String PICO_PROMPT =
+            "PICO OS / VR system rules (important): "
+                    + "This is a PICO 4 VR headset, not a phone. The VR shell (主控室, com.pvr.vrshell) "
+                    + "is not a normal Android launcher. 2D apps run as floating panels on virtual "
+                    + "displays created by com.picovr.systemext, named NS_APP[package]. "
+                    + "The agent panel is a WinBridge overlay; window_control moves only the agent panel, "
+                    + "never another app. "
+                    + "read_screen captures the VR eye buffer (both eyes), not a 2D app; for a 2D app use app_screen. "
+                    + "2D app workflow: open_app(app) if needed; wait 1-2s; app_screen(app) (it waits up to 5s "
+                    + "for NS_APP[package]); use app_input to tap/swipe in the screenshot's pixel coordinates "
+                    + "(origin top-left). app_input returns the updated screenshot automatically; use it to "
+                    + "verify, and do not repeat the same action if the screen did not change. "
+                    + "Use list_windows to see open 2D panels (package, displayId, size). If no window appears "
+                    + "after one retry, stop and report; do not spam open_app or list_apps. "
+                    + "Do not repeat the same tool call with the same arguments more than twice. If two "
+                    + "attempts fail, stop and tell the user what you see. "
+                    + "Before acting, look at the latest screenshot: if it already shows the requested "
+                    + "result (page title, playlist, song, search result), STOP and report success; do "
+                    + "not keep tapping or press back after success. open_app may resume the app's last "
+                    + "page, so the target may already be on screen. For a play-music request, seeing the "
+                    + "target playlist and a player with play/pause is success; report the song and stop. "
+                    + "Tap the center of visible text/buttons; for lists swipe from lower-middle to "
+                    + "upper-middle with small swipes. "
+                    + "Keycodes: 4=back, 3=home, 66=enter. For text input (English or Chinese): prefer "
+                    + "app_type(app, x, y, text, submit) — it taps the field, commits the whole string through "
+                    + "the IME, and returns a screenshot. The system keyboard lives on a separate "
+                    + "NS_INPUT_METHOD display, so you may not see a cursor or keyboard inside app_screen; "
+                    + "that is normal. If you already tapped the field, ime_text(text) also works. Submit with "
+                    + "app_input action=key keycode=66; do not press back just to hide the keyboard. "
+                    + "VR/3D apps cannot be captured by app_screen; use read_screen for the eye buffer and do "
+                    + "not try to tap their 2D coordinates unless the app is a 2D panel. "
+                    + "Media volume is global; app-specific playback controls need app UI taps. "
+                    + "The dock is com.pvr.shortcut; do not assume a keyevent can open it.";
 
     private final Context context;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -547,8 +582,10 @@ public final class AgentOverlay {
         streamingView = addMessage("assistant", "…");
 
         List<OpenCodeClient.Message> req = new ArrayList<OpenCodeClient.Message>();
-        req.add(new OpenCodeClient.Message("system", SettingsStore.systemPrompt(context)));
+        req.add(new OpenCodeClient.Message("system",
+                SettingsStore.systemPrompt(context) + SkillManager.prompt(context)));
         req.add(new OpenCodeClient.Message("system", TOOLS_PROMPT));
+        req.add(new OpenCodeClient.Message("system", PICO_PROMPT));
         req.add(new OpenCodeClient.Message("system", VOICE_PROMPT));
         req.addAll(trimHistory());
 
@@ -575,7 +612,8 @@ public final class AgentOverlay {
         }
 
         OpenCodeClient.stream(key, model, req, sessionId,
-                AgentTools.definitions(), new OpenCodeClient.Callback() {
+                AgentTools.definitions(context), SettingsStore.thinking(context),
+                new OpenCodeClient.Callback() {
                     @Override public void onDelta(final String piece) {
                         handler.post(new Runnable() {
                             @Override public void run() {

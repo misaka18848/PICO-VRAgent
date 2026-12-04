@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.picoxr.vragent"
-    android:versionCode="1"
-    android:versionName="0.1">
+    android:versionCode="2"
+    android:versionName="1.1.0">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="29" />
 
@@ -50,6 +50,7 @@
                 <action android:name="com.picoxr.vragent.SHOW_UI" />
                 <action android:name="com.picoxr.vragent.HIDE_UI" />
                 <action android:name="com.picoxr.vragent.CLEAR_UI" />
+                <action android:name="com.picoxr.vragent.SET_THINKING" />
             </intent-filter>
         </receiver>
 

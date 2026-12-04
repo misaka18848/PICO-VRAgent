@@ -30,7 +30,7 @@ public final class OpenCodeClient {
 
     private static final String TAG = "VrAgentApi";
     public static final String BASE = "https://opencode.ai/inference/go";
-    public static final String USER_AGENT = "PicoVrAgent/0.1";
+    public static final String USER_AGENT = "PicoVrAgent/1.1.0";
 
     public static final class Message {
         public final String role;
@@ -121,7 +121,8 @@ public final class OpenCodeClient {
 
     public static void stream(final String apiKey, final String model,
                               final List<Message> messages, final String sessionId,
-                              final List<ToolDef> tools, final Callback callback) {
+                              final List<ToolDef> tools, final String reasoningEffort,
+                              final Callback callback) {
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -137,6 +138,12 @@ public final class OpenCodeClient {
                     body.put("messages", arr);
                     body.put("stream", true);
                     body.put("temperature", 0.7);
+                    if (reasoningEffort != null && !reasoningEffort.isEmpty()
+                            && !"default".equals(reasoningEffort)) {
+                        body.put("reasoning_effort", reasoningEffort);
+                        Log.i(TAG, "reasoning_effort=" + reasoningEffort
+                                + " model=" + model);
+                    }
                     if (tools != null && !tools.isEmpty()) {
                         JSONArray ta = new JSONArray();
                         for (ToolDef t : tools) {

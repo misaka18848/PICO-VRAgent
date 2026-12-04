@@ -53,7 +53,13 @@ public final class AgentTools {
         return s;
     }
 
+    /** Used by skill tools that produce an image (e.g. app_screen). */
+    static void setPendingImage(String base64) {
+        sPendingImage = base64;
+    }
+
     public static boolean isDestructive(String name) {
+        if (SkillManager.isDestructive(name)) return true;
         return "uninstall_app".equals(name)
                 || "clear_app_data".equals(name)
                 || "reboot".equals(name)
@@ -63,6 +69,7 @@ public final class AgentTools {
     }
 
     public static String describe(String name, JSONObject args) {
+        if (SkillManager.hasTool(name)) return SkillManager.describe(name, args);
         String app = args == null ? "" : args.optString("app", args.optString("package", ""));
         if ("uninstall_app".equals(name)) return "卸载应用：" + app;
         if ("clear_app_data".equals(name)) return "清除应用数据：" + app;
@@ -76,7 +83,7 @@ public final class AgentTools {
         return name + " " + (args == null ? "" : args.toString());
     }
 
-    public static List<OpenCodeClient.ToolDef> definitions() {
+    public static List<OpenCodeClient.ToolDef> definitions(Context ctx) {
         List<OpenCodeClient.ToolDef> out = new ArrayList<OpenCodeClient.ToolDef>();
 
         out.add(new OpenCodeClient.ToolDef("list_apps",
@@ -153,6 +160,13 @@ public final class AgentTools {
                 "Move an overlay window/panel in VR space (left/right/up/down/center).",
                 schema(winProps, new String[]{"action"})));
 
+        JSONObject imeTextArg = props("text",
+                "Text to insert (UTF-8/Chinese supported). Tap the target field first.");
+        out.add(new OpenCodeClient.ToolDef("ime_text",
+                "Insert text into the currently focused input field via the system iFlytek IME. "
+                        + "Tap the field first; submit with app_input action=key keycode=66.",
+                schema(imeTextArg, new String[]{"text"})));
+
         // ---- destructive (require confirmation) ----
         out.add(new OpenCodeClient.ToolDef("uninstall_app",
                 "DESTRUCTIVE: uninstall an app. The user must confirm.",
@@ -184,6 +198,7 @@ public final class AgentTools {
                 "DESTRUCTIVE: delete a file or directory under /sdcard. The user must confirm.",
                 schema(props("path", "Absolute path"), new String[]{"path"})));
 
+        out.addAll(SkillManager.definitions(ctx));
         return out;
     }
 
@@ -204,6 +219,7 @@ public final class AgentTools {
             if ("screenshot".equals(name)) return screenshot(ctx);
             if ("read_screen".equals(name)) return readScreen(ctx);
             if ("window_control".equals(name)) return windowControl(ctx, args);
+            if ("ime_text".equals(name)) return imeText(ctx, args.optString("text"));
 
             if ("uninstall_app".equals(name)) return uninstallApp(ctx, args.optString("app"));
             if ("clear_app_data".equals(name)) return clearAppData(ctx, args.optString("app"));
@@ -214,6 +230,9 @@ public final class AgentTools {
                         args.optString("key"), args.optString("value"));
             }
             if ("delete_file".equals(name)) return deleteFile(args.optString("path"));
+
+            String skill = SkillManager.execute(ctx, name, args);
+            if (skill != null) return skill;
 
             return "ERROR: unknown tool " + name;
         } catch (Throwable t) {
@@ -649,6 +668,15 @@ public final class AgentTools {
         return "OK: window " + action;
     }
 
+    private static String imeText(Context ctx, String text) {
+        if (text == null || text.isEmpty()) return "ERROR: text is empty";
+        Intent i = new Intent(ImeVoiceBridge.ACTION_COMMIT);
+        i.setPackage("com.iflytek.inputmethod.pico");
+        i.putExtra("text", text);
+        ctx.sendBroadcast(i);
+        return "OK: sent to IME (tap the target field first)";
+    }
+
     // ---------------- DESTRUCTIVE tools ----------------
 
     private static String uninstallApp(Context ctx, String query) {
@@ -692,7 +720,7 @@ public final class AgentTools {
 
     // ---------------- helpers ----------------
 
-    private static String resolvePackage(Context ctx, String query) {
+    static String resolvePackage(Context ctx, String query) {
         if (query == null) return null;
         String q = query.trim();
         if (q.isEmpty()) return null;
@@ -749,30 +777,54 @@ public final class AgentTools {
         return n == 0 ? "no similar app" : sb.toString();
     }
 
-    private static String su(String cmd, int timeoutMs) {
+    static String su(String cmd, int timeoutMs) {
+        return exec(new String[]{"su", "-c", cmd}, timeoutMs);
+    }
+
+    static String sh(String cmd, int timeoutMs) {
+        return exec(new String[]{"/system/bin/sh", "-c", cmd}, timeoutMs);
+    }
+
+    private static String exec(String[] argv, int timeoutMs) {
+        Process p = null;
         try {
-            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            ProcessBuilder pb = new ProcessBuilder(argv);
+            pb.redirectErrorStream(true);
+            p = pb.start();
+            final Process fp = p;
             final StringBuilder sb = new StringBuilder();
             Thread reader = new Thread(new Runnable() {
                 @Override public void run() {
                     try {
                         BufferedReader r = new BufferedReader(new InputStreamReader(
-                                p.getInputStream()));
+                                fp.getInputStream()));
                         String line;
                         while ((line = r.readLine()) != null) sb.append(line).append('\n');
-                        BufferedReader e = new BufferedReader(new InputStreamReader(
-                                p.getErrorStream()));
-                        while ((line = e.readLine()) != null) sb.append(line).append('\n');
                     } catch (Throwable ignored) { }
                 }
             });
             reader.start();
-            p.waitFor();
-            reader.join(500);
+            if (timeoutMs > 0) {
+                if (!p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    p.destroy();
+                    reader.join(300);
+                    return "ERROR: timeout";
+                }
+            } else {
+                p.waitFor();
+            }
+            reader.join(800);
             String out = sb.toString().trim();
-            return out.isEmpty() ? "OK" : out;
+            if (out.isEmpty()) {
+                try {
+                    if (p.exitValue() != 0) return "ERROR: exit " + p.exitValue();
+                } catch (Throwable ignored) { }
+                return "OK";
+            }
+            return out;
         } catch (Throwable t) {
-            return "ERROR: su failed: " + t;
+            if (p != null) p.destroy();
+            return "ERROR: shell failed: " + t;
         }
     }
 

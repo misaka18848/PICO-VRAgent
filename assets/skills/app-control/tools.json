@@ -1,0 +1,69 @@
+{
+  "tools": [
+    {
+      "name": "app_screen",
+      "description": "Capture the window of a specific 2D app and attach it to the next model message.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name (Chinese/English) or Android package name"
+          }
+        },
+        "required": ["app"]
+      },
+      "command": "scripts/app_screen.sh",
+      "timeout": 15000
+    },
+    {
+      "name": "app_type",
+      "description": "Tap a text field in a 2D app, commit UTF-8/Chinese text via the system IME, optionally press Enter, and return the updated screenshot.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name (Chinese/English) or Android package name"
+          },
+          "x": {"type": "integer", "description": "Text field center X"},
+          "y": {"type": "integer", "description": "Text field center Y"},
+          "text": {"type": "string"},
+          "submit": {"type": "boolean", "description": "Press Enter after typing"}
+        },
+        "required": ["app", "x", "y", "text"]
+      },
+      "command": "scripts/app_type.sh",
+      "timeout": 20000
+    },
+    {
+      "name": "app_input",
+      "description": "Send tap/swipe/long-press/key/text input to a specific 2D app window and return the updated screenshot.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name (Chinese/English) or Android package name"
+          },
+          "action": {
+            "type": "string",
+            "enum": ["tap", "swipe", "long_press", "key", "text"]
+          },
+          "x": {"type": "integer"},
+          "y": {"type": "integer"},
+          "x1": {"type": "integer"},
+          "y1": {"type": "integer"},
+          "x2": {"type": "integer"},
+          "y2": {"type": "integer"},
+          "duration": {"type": "integer", "description": "Milliseconds, default 300"},
+          "keycode": {"type": "integer", "description": "Android keycode, e.g. 4 = back"},
+          "text": {"type": "string"}
+        },
+        "required": ["app", "action"]
+      },
+      "command": "scripts/app_input.sh",
+      "timeout": 20000
+    }
+  ]
+}

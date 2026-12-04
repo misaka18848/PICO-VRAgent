@@ -12,8 +12,14 @@ public final class SettingsStore {
     private static final String KEY_TTS = "tts";
     private static final String KEY_TTS_RATE = "tts_rate";
     private static final String KEY_SYSTEM = "system_prompt";
+    private static final String KEY_THINKING = "thinking";
 
     public static final String DEFAULT_MODEL = "deepseek-v4.1-flash";
+
+    /** Thinking / reasoning effort values accepted by OpenCode Go. */
+    public static final String DEFAULT_THINKING = "default";
+    public static final String[] THINKING_LABELS = {"默认", "低", "高", "最高"};
+    public static final String[] THINKING_VALUES = {"default", "low", "high", "max"};
 
     /** Models offered in the settings spinner. */
     public static final String[] MODELS = {
@@ -56,6 +62,33 @@ public final class SettingsStore {
     public static void setModel(Context c, String model) {
         prefs(c).edit().putString(KEY_MODEL,
                 (model == null || model.isEmpty()) ? DEFAULT_MODEL : model).apply();
+    }
+
+    /** "default" means do not send reasoning_effort. */
+    public static String thinking(Context c) {
+        String v = prefs(c).getString(KEY_THINKING, DEFAULT_THINKING);
+        for (String s : THINKING_VALUES) {
+            if (s.equals(v)) return v;
+        }
+        return DEFAULT_THINKING;
+    }
+
+    public static void setThinking(Context c, String value) {
+        String v = DEFAULT_THINKING;
+        for (String s : THINKING_VALUES) {
+            if (s.equals(value)) { v = value; break; }
+        }
+        prefs(c).edit().putString(KEY_THINKING, v).apply();
+    }
+
+    public static String thinkingLabel(Context c) {
+        String v = thinking(c);
+        for (int i = 0; i < THINKING_VALUES.length; i++) {
+            if (THINKING_VALUES[i].equals(v)) {
+                return i < THINKING_LABELS.length ? THINKING_LABELS[i] : v;
+            }
+        }
+        return THINKING_LABELS[0];
     }
 
     public static boolean ttsEnabled(Context c) {

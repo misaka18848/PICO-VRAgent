@@ -49,6 +49,7 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView ttsInfo;
     private Spinner modelSpinner;
+    private Spinner thinkingSpinner;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -133,6 +134,43 @@ public class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
+
+        conn.addView(label("思考强度"));
+        thinkingSpinner = new Spinner(this);
+        ArrayAdapter<String> thinkAdapter = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, SettingsStore.THINKING_LABELS) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(COLOR_TEXT);
+                tv.setTextSize(14);
+                return tv;
+            }
+            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(COLOR_TEXT);
+                tv.setTextSize(14);
+                tv.setBackgroundColor(COLOR_CARD);
+                tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+                return tv;
+            }
+        };
+        thinkAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        thinkingSpinner.setAdapter(thinkAdapter);
+        thinkingSpinner.setBackgroundColor(COLOR_FIELD);
+        int thinkIdx = indexOf(SettingsStore.THINKING_VALUES, SettingsStore.thinking(this));
+        thinkingSpinner.setSelection(thinkIdx >= 0 ? thinkIdx : 0);
+        thinkingSpinner.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view,
+                                                 int position, long id) {
+                SettingsStore.setThinking(MainActivity.this,
+                        SettingsStore.THINKING_VALUES[position]);
+                refreshStatus();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+        conn.addView(thinkingSpinner);
+        conn.addView(label("默认=不发送 reasoning_effort；低/高/最高 = low/high/max"));
         root.addView(conn);
 
         // ---- Voice ----
@@ -336,6 +374,7 @@ public class MainActivity extends Activity {
     private void refreshStatus() {
         boolean system = TtsEngine.get(this).isSystemEngine();
         status.setText("模型: " + SettingsStore.model(this)
+                + "  ·  思考 " + SettingsStore.thinkingLabel(this)
                 + "  ·  TTS " + (system ? "讯飞" : "离线")
                 + (SettingsStore.apiKey(this).isEmpty() ? "  ·  未设置 Key" : "  ·  Key 已设置"));
         if (ttsInfo != null) {

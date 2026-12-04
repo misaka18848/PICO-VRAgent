@@ -1,5 +1,5 @@
 param([string]$Keystore = "")
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Continue'
 
 # Build the VR Agent LSPosed module + overlay app.
 # Requirements: JDK, Android SDK (build-tools + platform).

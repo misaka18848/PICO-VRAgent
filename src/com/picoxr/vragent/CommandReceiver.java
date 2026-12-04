@@ -24,6 +24,8 @@ public class CommandReceiver extends BroadcastReceiver {
     public static final String ACTION_SHOW = "com.picoxr.vragent.SHOW_UI";
     public static final String ACTION_HIDE = "com.picoxr.vragent.HIDE_UI";
     public static final String ACTION_CLEAR = "com.picoxr.vragent.CLEAR_UI";
+    /** Automation: set reasoning effort (default/low/high/max). */
+    public static final String ACTION_THINKING = "com.picoxr.vragent.SET_THINKING";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -48,6 +50,10 @@ public class CommandReceiver extends BroadcastReceiver {
             svc.setAction(AgentService.ACTION_CONFIRM);
             svc.putExtra("approve", approve);
             context.startForegroundService(svc);
+        } else if (ACTION_THINKING.equals(action)) {
+            String level = intent.getStringExtra("level");
+            SettingsStore.setThinking(context, level);
+            Log.i("VrAgentCmd", "thinking=" + SettingsStore.thinking(context));
         } else if (ACTION_SHOW.equals(action) || ACTION_HIDE.equals(action)
                 || ACTION_CLEAR.equals(action)) {
             Log.i("VrAgentCmd", action);
