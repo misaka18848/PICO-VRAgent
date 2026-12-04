@@ -5,6 +5,7 @@ PICO 4 上的 2D 悬浮 Agent：
 - `TYPE_APPLICATION_OVERLAY` 悬浮窗，经 WinBridge 变成 dock 上方的 PICO 面板；
 - 语音输入复用系统讯飞输入法（LSPosed hook，程序化开始/停止，**不弹键盘**）；
 - 语音结果通过广播直接送到悬浮窗（不依赖 InputConnection）；
+- 语音停顿后先等 IME 的最终整句结果再发送；任务执行期间 🎤 变为 ⏹，可随时中止；
 - TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底；
 - 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
 - 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
@@ -39,6 +40,8 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 |---|---|
 | 悬浮窗（WinBridge 面板） | ✅ |
 | 讯飞语音（不弹键盘、直接进悬浮窗） | ✅ |
+| 语音整句收尾（停顿后等待最终结果） | ✅ |
+| 任务中止（发送后 🎤 → ⏹） | ✅ |
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
 | OpenCode Go 流式对话 + 工具调用 | ✅ |
@@ -126,7 +129,8 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
   没有发送按钮），右上角 `＋` 新对话 / `⚙` 设置 / `—` 收起；不显示标题和模型名。
 - 翻页用按钮而不是拖动，避免和 WinBridge 的面板拖动冲突。
 - 语音：点 🎤 → 说话 → 识别文本实时显示 → 停顿/结束自动发送；
-  再点 🎤 停止。
+  发送后按钮变成 ⏹，任务执行期间随时点它可中止当前请求/工具批次；
+  再点 ⏹ 后按钮恢复 🎤。
 - 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
   漏字或断句错误，请结合上下文推断真实意图。
 - 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 滑杆。
@@ -256,7 +260,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.1.0`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.1.1`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 

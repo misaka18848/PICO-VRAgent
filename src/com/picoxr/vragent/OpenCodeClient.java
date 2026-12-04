@@ -30,7 +30,7 @@ public final class OpenCodeClient {
 
     private static final String TAG = "VrAgentApi";
     public static final String BASE = "https://opencode.ai/inference/go";
-    public static final String USER_AGENT = "PicoVrAgent/1.1.0";
+    public static final String USER_AGENT = "PicoVrAgent/1.1.1";
 
     public static final class Message {
         public final String role;
@@ -112,6 +112,35 @@ public final class OpenCodeClient {
         }
     }
 
+    /** Cancels an in-flight streaming request. */
+    public static final class Cancel {
+        private volatile boolean cancelled;
+        private volatile HttpURLConnection conn;
+
+        public void cancel() {
+            cancelled = true;
+            HttpURLConnection c = conn;
+            if (c != null) {
+                try { c.disconnect(); } catch (Throwable ignored) { }
+            }
+        }
+
+        public boolean isCancelled() {
+            return cancelled;
+        }
+
+        private void attach(HttpURLConnection c) {
+            conn = c;
+            if (cancelled) {
+                try { c.disconnect(); } catch (Throwable ignored) { }
+            }
+        }
+
+        private void detach(HttpURLConnection c) {
+            if (conn == c) conn = null;
+        }
+    }
+
     public interface Callback {
         void onDelta(String text);
         void onDone(String full, List<ToolCall> toolCalls, Throwable error);
@@ -122,7 +151,7 @@ public final class OpenCodeClient {
     public static void stream(final String apiKey, final String model,
                               final List<Message> messages, final String sessionId,
                               final List<ToolDef> tools, final String reasoningEffort,
-                              final Callback callback) {
+                              final Cancel cancel, final Callback callback) {
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -170,6 +199,7 @@ public final class OpenCodeClient {
                     conn.setRequestProperty("Accept", "text/event-stream");
                     conn.setRequestProperty("User-Agent", USER_AGENT);
                     conn.setRequestProperty("x-opencode-session", sessionId);
+                    if (cancel != null) cancel.attach(conn);
 
                     byte[] data = body.toString().getBytes(StandardCharsets.UTF_8);
                     conn.setFixedLengthStreamingMode(data.length);
@@ -189,6 +219,7 @@ public final class OpenCodeClient {
                     Map<Integer, ToolCall> callMap = new HashMap<Integer, ToolCall>();
                     String line;
                     while ((line = reader.readLine()) != null) {
+                        if (cancel != null && cancel.isCancelled()) break;
                         if (!line.startsWith("data:")) continue;
                         String payload = line.substring(5).trim();
                         if (payload.isEmpty()) continue;
@@ -243,6 +274,7 @@ public final class OpenCodeClient {
                     error = t;
                     Log.e(TAG, "stream failed", t);
                 } finally {
+                    if (cancel != null) cancel.detach(conn);
                     if (conn != null) {
                         try { conn.disconnect(); } catch (Throwable ignored) { }
                     }

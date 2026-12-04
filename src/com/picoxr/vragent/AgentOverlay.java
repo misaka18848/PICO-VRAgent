@@ -130,18 +130,47 @@ public final class AgentOverlay {
     private boolean voiceMode;
     private boolean sending;
     private boolean receiverRegistered;
+    /** We stopped the recogniser and are waiting for its final full result. */
+    private boolean pendingVoiceSend;
+
+    /** In-flight request, so the mic button can double as a stop button. */
+    private OpenCodeClient.Cancel currentCancel;
+    /** Incremented whenever a turn starts or the user stops; stale callbacks bail out. */
+    private volatile int turnGeneration;
+    /** Tool calls awaiting a result (used to close the batch on cancel). */
+    private final List<OpenCodeClient.ToolCall> awaitingCalls =
+            new ArrayList<OpenCodeClient.ToolCall>();
 
     private List<OpenCodeClient.ToolCall> pendingCalls;
     private int pendingRound;
+    private int pendingGen;
     /** Transient base64 JPEG from read_screen; never written to history. */
     private volatile String pendingImageBase64;
 
+    /** Silence after a partial result: stop and wait for the final full text. */
     private final Runnable autoSend = new Runnable() {
         @Override
         public void run() {
-            if (voiceMode && input != null) {
-                String text = input.getText().toString().trim();
-                if (!text.isEmpty()) send();
+            if (voiceMode) finishVoiceAndSend();
+        }
+    };
+
+    /** The recogniser already returned last=true; send shortly after. */
+    private final Runnable finalSend = new Runnable() {
+        @Override
+        public void run() {
+            pendingVoiceSend = false;
+            send();
+        }
+    };
+
+    /** Safety net if the final result never arrives after VOICE_STOP. */
+    private final Runnable voiceSendFallback = new Runnable() {
+        @Override
+        public void run() {
+            if (pendingVoiceSend) {
+                pendingVoiceSend = false;
+                send();
             }
         }
     };
@@ -158,13 +187,28 @@ public final class AgentOverlay {
                     input.setText(text);
                     input.setSelection(text.length());
                 }
-                if (voiceMode) {
-                    handler.removeCallbacks(autoSend);
-                    handler.postDelayed(autoSend, last ? 450 : 1500);
+                handler.removeCallbacks(autoSend);
+                handler.removeCallbacks(finalSend);
+                handler.removeCallbacks(voiceSendFallback);
+                if (last) {
+                    if (pendingVoiceSend) {
+                        pendingVoiceSend = false;
+                        send();
+                    } else if (voiceMode) {
+                        handler.postDelayed(finalSend, 450);
+                    }
+                } else if (voiceMode) {
+                    // Wait long enough for a natural pause, not just a
+                    // recognition gap in the middle of a sentence.
+                    handler.postDelayed(autoSend, 3000);
                 }
                 Log.i(TAG, "ime result last=" + last + " text=" + text);
             } else if (ImeVoiceBridge.ACTION_ERROR.equals(action)) {
                 int code = intent.getIntExtra("code", -1);
+                handler.removeCallbacks(autoSend);
+                handler.removeCallbacks(finalSend);
+                handler.removeCallbacks(voiceSendFallback);
+                pendingVoiceSend = false;
                 onError("识别失败 (" + code + ")，请重试");
                 stopVoice();
             }
@@ -217,15 +261,23 @@ public final class AgentOverlay {
 
     public void hide() {
         if (pendingCalls != null) {
-            for (OpenCodeClient.ToolCall c : pendingCalls) {
+            turnGeneration++;
+            OpenCodeClient.Cancel c = currentCancel;
+            currentCancel = null;
+            if (c != null) c.cancel();
+            for (OpenCodeClient.ToolCall call : pendingCalls) {
                 history.add(new OpenCodeClient.Message("tool",
-                        "用户关闭了面板，操作取消。", null, c.id));
+                        "用户关闭了面板，操作取消。", null, call.id));
             }
             pendingCalls = null;
             sending = false;
-            saveHistory();
         }
+        stopCurrentTurn(false);
         pendingImageBase64 = null;
+        handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(finalSend);
+        handler.removeCallbacks(voiceSendFallback);
+        pendingVoiceSend = false;
         stopVoice();
         TtsEngine.get(context).stop();
         unregisterReceiver();
@@ -252,7 +304,13 @@ public final class AgentOverlay {
     public void toggleVoice() {
         handler.post(new Runnable() {
             @Override public void run() {
-                if (voiceMode) stopVoice(); else startVoice();
+                if (sending) {
+                    stopCurrentTurn(true);
+                } else if (voiceMode) {
+                    stopVoice();
+                } else {
+                    startVoice();
+                }
             }
         });
     }
@@ -280,11 +338,17 @@ public final class AgentOverlay {
 
     private void resetConversation() {
         if (voiceMode) stopVoice();
+        stopCurrentTurn(false);
+        handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(finalSend);
+        handler.removeCallbacks(voiceSendFallback);
+        pendingVoiceSend = false;
         history.clear();
         pendingCalls = null;
         pendingImageBase64 = null;
         hideConfirm();
         sending = false;
+        updateMicButton();
         sessionId = UUID.randomUUID().toString();
         saveHistory();
     }
@@ -402,8 +466,9 @@ public final class AgentOverlay {
         input.setHintTextColor(0xFF808080);
         input.setTextColor(COLOR_TEXT);
         input.setTextSize(13);
-        input.setSingleLine(true);
-        input.setMaxLines(1);
+        input.setSingleLine(false);
+        input.setMaxLines(3);
+        input.setHorizontallyScrolling(false);
         input.setEllipsize(android.text.TextUtils.TruncateAt.END);
         input.setFocusable(false);
         input.setClickable(false);
@@ -413,17 +478,18 @@ public final class AgentOverlay {
         inputBg.setColor(COLOR_CARD);
         inputBg.setCornerRadius(dp(10));
         input.setBackground(inputBg);
-        input.setPadding(dp(10), 0, dp(10), 0);
-        input.setGravity(Gravity.CENTER_VERTICAL);
+        input.setPadding(dp(10), dp(6), dp(10), dp(6));
+        input.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        input.setMinHeight(dp(38));
+        input.setMaxHeight(dp(82));
+        input.setIncludeFontPadding(false);
         LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
-                0, dp(38), 1f);
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         inputLp.rightMargin = dp(4);
         inputRow.addView(input, inputLp);
 
         micButton = textButton("🎤", COLOR_CARD, COLOR_TEXT, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (voiceMode) stopVoice(); else startVoice();
-            }
+            @Override public void onClick(View v) { onMicClicked(); }
         });
         micButton.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(56), dp(38)));
@@ -512,11 +578,14 @@ public final class AgentOverlay {
         if (input == null) return;
         TtsEngine.get(context).stop();
         handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(finalSend);
+        handler.removeCallbacks(voiceSendFallback);
+        pendingVoiceSend = false;
         voiceMode = true;
         input.setText("");
         input.setHint("正在听…");
         sendVoice(ImeVoiceBridge.ACTION_START, true);
-        micButton.setText("■");
+        updateMicButton();
         Log.i(TAG, "voice start (overlay)");
     }
 
@@ -525,8 +594,96 @@ public final class AgentOverlay {
         voiceMode = false;
         handler.removeCallbacks(autoSend);
         sendVoice(ImeVoiceBridge.ACTION_STOP, false);
-        if (micButton != null) micButton.setText("🎤");
+        updateMicButton();
         if (input != null) input.setHint("点 🎤 说话");
+    }
+
+    /** Mic button doubles as a stop button while the agent is working. */
+    private void updateMicButton() {
+        if (micButton == null) return;
+        if (sending) {
+            micButton.setText("⏹");
+            micButton.setTextColor(COLOR_DANGER);
+        } else {
+            micButton.setText(voiceMode ? "■" : "🎤");
+            micButton.setTextColor(COLOR_TEXT);
+        }
+        Log.i(TAG, "mic button -> " + (sending ? "stop" : (voiceMode ? "recording" : "idle")));
+    }
+
+    private void setSending(boolean value) {
+        sending = value;
+        updateMicButton();
+    }
+
+    /**
+     * Stop the current task: abort the HTTP stream, close any open tool
+     * batch with cancel results, and stop TTS. Safe to call when idle.
+     */
+    private void stopCurrentTurn(boolean notifyUser) {
+        boolean active = sending || pendingCalls != null || currentCancel != null;
+        turnGeneration++;
+        OpenCodeClient.Cancel c = currentCancel;
+        currentCancel = null;
+        if (c != null) c.cancel();
+        if (pendingCalls != null) {
+            for (OpenCodeClient.ToolCall call : pendingCalls) {
+                history.add(new OpenCodeClient.Message("tool",
+                        "用户停止了任务，操作取消。", null, call.id));
+            }
+            pendingCalls = null;
+        }
+        for (OpenCodeClient.ToolCall call : awaitingCalls) {
+            history.add(new OpenCodeClient.Message("tool",
+                    "用户停止了任务，操作取消。", null, call.id));
+        }
+        awaitingCalls.clear();
+        hideConfirm();
+        TtsEngine.get(context).stop();
+        sending = false;
+        if (notifyUser && streamingView != null) {
+            String partial = streamingText == null ? "" : streamingText.toString().trim();
+            streamingView.setText(partial.isEmpty()
+                    ? "⏹ 已停止" : partial + "\n\n⏹ 已停止");
+            streamingView = null;
+            streamingText = null;
+        }
+        updateMicButton();
+        if (active) {
+            saveHistory();
+            if (notifyUser && isAtBottom()) scrollToBottom();
+            Log.i(TAG, "turn stopped by user");
+        }
+    }
+
+    /** Mic button while sending: stop the task instead of starting voice. */
+    private void onMicClicked() {
+        if (sending) {
+            stopCurrentTurn(true);
+        } else if (voiceMode) {
+            finishVoiceAndSend();
+        } else {
+            startVoice();
+        }
+    }
+
+    /**
+     * Silence detected (or the user pressed the mic to stop): stop the
+     * recogniser, but do NOT send the partial text. The IME's final
+     * last=true callback contains the full sentence; send that instead.
+     */
+    private void finishVoiceAndSend() {
+        if (!voiceMode || input == null) return;
+        String text = input.getText().toString().trim();
+        if (text.isEmpty()) {
+            stopVoice();
+            return;
+        }
+        pendingVoiceSend = true;
+        stopVoice();
+        handler.removeCallbacks(voiceSendFallback);
+        handler.postDelayed(voiceSendFallback, 1500);
+        Log.i(TAG, "voice finishing, waiting final result");
     }
 
     private void sendVoice(String action, boolean overlay) {
@@ -547,6 +704,9 @@ public final class AgentOverlay {
         String text = input.getText().toString().trim();
         if (text.isEmpty() || sending) return;
         handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(finalSend);
+        handler.removeCallbacks(voiceSendFallback);
+        pendingVoiceSend = false;
         if (voiceMode) stopVoice();
         TtsEngine.get(context).stop();
         input.setText("");
@@ -566,18 +726,21 @@ public final class AgentOverlay {
 
     private void runTurn(final int round) {
         if (round > MAX_ROUNDS) {
-            sending = false;
+            setSending(false);
             onError("工具调用次数过多，已停止");
             return;
         }
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
-            sending = false;
+            setSending(false);
             onError("请先在设置里填入 API Key");
             return;
         }
         final String model = SettingsStore.model(context);
-        sending = true;
+        final int gen = ++turnGeneration;
+        final OpenCodeClient.Cancel cancel = new OpenCodeClient.Cancel();
+        currentCancel = cancel;
+        setSending(true);
         streamingText = new StringBuilder();
         streamingView = addMessage("assistant", "…");
 
@@ -613,11 +776,12 @@ public final class AgentOverlay {
 
         OpenCodeClient.stream(key, model, req, sessionId,
                 AgentTools.definitions(context), SettingsStore.thinking(context),
+                cancel,
                 new OpenCodeClient.Callback() {
                     @Override public void onDelta(final String piece) {
                         handler.post(new Runnable() {
                             @Override public void run() {
-                                if (streamingView == null) return;
+                                if (gen != turnGeneration || streamingView == null) return;
                                 streamingText.append(piece);
                                 streamingView.setText(streamingText.toString());
                                 if (isAtBottom()) scrollToBottom();
@@ -630,15 +794,17 @@ public final class AgentOverlay {
                                                  final Throwable error) {
                         handler.post(new Runnable() {
                             @Override public void run() {
+                                if (gen != turnGeneration) return;
                                 if (error != null) {
-                                    sending = false;
+                                    currentCancel = null;
+                                    setSending(false);
                                     pendingImageBase64 = null;
                                     if (streamingView != null) streamingView.setText("");
                                     onError("请求失败: " + error.getMessage());
                                     return;
                                 }
                                 if (calls != null && !calls.isEmpty()) {
-                                    onToolCalls(full, calls, round);
+                                    onToolCalls(full, calls, round, gen);
                                 } else {
                                     onAnswer(full);
                                 }
@@ -648,7 +814,9 @@ public final class AgentOverlay {
                 });
     }
 
-    private void onToolCalls(String full, List<OpenCodeClient.ToolCall> calls, int round) {
+    private void onToolCalls(String full, List<OpenCodeClient.ToolCall> calls,
+                             int round, int gen) {
+        if (gen != turnGeneration) return;
         String text = full == null ? "" : full.trim();
         String tcJson = serializeCalls(calls);
         history.add(new OpenCodeClient.Message("assistant", text, tcJson, null));
@@ -663,6 +831,7 @@ public final class AgentOverlay {
         Log.i(TAG, "tool calls=" + tcJson);
         pendingCalls = calls;
         pendingRound = round;
+        pendingGen = gen;
         boolean destructive = false;
         for (OpenCodeClient.ToolCall c : calls) {
             if (AgentTools.isDestructive(c.name)) { destructive = true; break; }
@@ -670,7 +839,7 @@ public final class AgentOverlay {
         if (destructive) {
             showConfirm(calls);
         } else {
-            executeCalls(calls, round);
+            executeCalls(calls, round, gen);
         }
     }
 
@@ -682,7 +851,9 @@ public final class AgentOverlay {
         if (streamingView != null) streamingView.setText(answer);
         history.add(new OpenCodeClient.Message("assistant", answer));
         saveHistory();
-        sending = false;
+        currentCancel = null;
+        awaitingCalls.clear();
+        setSending(false);
         if (isAtBottom()) scrollToBottom();
         if (SettingsStore.ttsEnabled(context)) {
             String speakable = speakable(answer);
@@ -711,17 +882,20 @@ public final class AgentOverlay {
     private void approvePending() {
         List<OpenCodeClient.ToolCall> calls = pendingCalls;
         int round = pendingRound;
+        int gen = pendingGen;
         pendingCalls = null;
         hideConfirm();
-        if (calls != null) executeCalls(calls, round);
+        if (calls != null) executeCalls(calls, round, gen);
     }
 
     private void rejectPending() {
         List<OpenCodeClient.ToolCall> calls = pendingCalls;
         int round = pendingRound;
+        int gen = pendingGen;
         pendingCalls = null;
         hideConfirm();
         if (calls == null) return;
+        if (gen != turnGeneration) return;
         for (OpenCodeClient.ToolCall c : calls) {
             history.add(new OpenCodeClient.Message("tool",
                     "用户拒绝执行该操作。", null, c.id));
@@ -730,15 +904,21 @@ public final class AgentOverlay {
         runTurn(round + 1);
     }
 
-    private void executeCalls(final List<OpenCodeClient.ToolCall> calls, final int round) {
+    private void executeCalls(final List<OpenCodeClient.ToolCall> calls,
+                              final int round, final int gen) {
+        awaitingCalls.clear();
+        awaitingCalls.addAll(calls);
         new Thread(new Runnable() {
             @Override public void run() {
                 for (final OpenCodeClient.ToolCall c : calls) {
+                    if (gen != turnGeneration) return;
                     JSONObject args = parseArgs(c.args());
                     final String result = AgentTools.execute(context, c.name, args);
                     Log.i(TAG, "tool " + c.name + " -> " + result);
                     handler.post(new Runnable() {
                         @Override public void run() {
+                            if (gen != turnGeneration) return;
+                            awaitingCalls.remove(c);
                             history.add(new OpenCodeClient.Message("tool",
                                     result, null, c.id));
                             addMessage("assistant", "🔧 " + c.name + ":\n" + shortResult(result));
@@ -749,7 +929,11 @@ public final class AgentOverlay {
                     });
                 }
                 handler.post(new Runnable() {
-                    @Override public void run() { runTurn(round + 1); }
+                    @Override public void run() {
+                        if (gen != turnGeneration) return;
+                        awaitingCalls.clear();
+                        runTurn(round + 1);
+                    }
                 });
             }
         }, "VrAgentTools").start();
