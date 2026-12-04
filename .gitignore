@@ -1,0 +1,25 @@
+# build outputs
+classes/
+classes_test/
+classes_test2/
+dex/
+gen/
+app.apk
+app.unaligned.apk
+*.apk
+*.idsig
+*.zip
+
+# signing
+keystore/
+*.keystore
+*.jks
+
+# local
+local.properties
+*.log
+opencode_key.txt
+
+# TTS models (download separately)
+models/
+tts/

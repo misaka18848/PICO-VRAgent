@@ -1,0 +1,833 @@
+package com.picoxr.vragent;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.util.Base64;
+import android.util.Log;
+import android.view.KeyEvent;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Tool definitions and execution for the agent.
+ *
+ * <p>SAFE tools run immediately. DESTRUCTIVE tools must be confirmed by the
+ * user in the UI before {@link #execute} is called.</p>
+ */
+public final class AgentTools {
+
+    private static final String TAG = "VrAgentTools";
+    private static final int MAX_APPS = 120;
+    /** In-memory image from read_screen, consumed by the UI (never persisted). */
+    private static volatile String sPendingImage;
+
+    private AgentTools() { }
+
+    /** Returns and clears the base64 image captured by read_screen. */
+    public static String consumePendingImage() {
+        String s = sPendingImage;
+        sPendingImage = null;
+        return s;
+    }
+
+    public static boolean isDestructive(String name) {
+        return "uninstall_app".equals(name)
+                || "clear_app_data".equals(name)
+                || "reboot".equals(name)
+                || "shutdown".equals(name)
+                || "write_setting".equals(name)
+                || "delete_file".equals(name);
+    }
+
+    public static String describe(String name, JSONObject args) {
+        String app = args == null ? "" : args.optString("app", args.optString("package", ""));
+        if ("uninstall_app".equals(name)) return "卸载应用：" + app;
+        if ("clear_app_data".equals(name)) return "清除应用数据：" + app;
+        if ("reboot".equals(name)) return "重启设备";
+        if ("shutdown".equals(name)) return "关机";
+        if ("write_setting".equals(name)) {
+            return "修改系统设置：" + args.optString("namespace")
+                    + "/" + args.optString("key") + " = " + args.optString("value");
+        }
+        if ("delete_file".equals(name)) return "删除文件：" + args.optString("path");
+        return name + " " + (args == null ? "" : args.toString());
+    }
+
+    public static List<OpenCodeClient.ToolDef> definitions() {
+        List<OpenCodeClient.ToolDef> out = new ArrayList<OpenCodeClient.ToolDef>();
+
+        out.add(new OpenCodeClient.ToolDef("list_apps",
+                "List launchable apps on the headset (label | package).",
+                schema(new JSONObject(), new String[]{})));
+
+        JSONObject appArg = props("app", "App name (Chinese or English) or Android package name");
+        out.add(new OpenCodeClient.ToolDef("open_app",
+                "Open/launch an app by name or package. For '设置' on this headset "
+                        + "prefer com.picovr.settings over com.android.settings.",
+                schema(appArg, new String[]{"app"})));
+        out.add(new OpenCodeClient.ToolDef("close_app",
+                "Force-stop/close an app by name or package (normal control).",
+                schema(appArg, new String[]{"app"})));
+
+        JSONObject mediaArg = props("action",
+                "One of: play_pause, play, pause, next, previous, stop");
+        out.add(new OpenCodeClient.ToolDef("media_control",
+                "Control the current media playback (play/pause/next/previous/stop).",
+                schema(mediaArg, new String[]{"action"})));
+
+        JSONObject volProps = props("action", "One of: up, down, set, mute, unmute");
+        try { volProps.put("level", prop("integer", "Volume level 0-100 (for action=set)")); }
+        catch (Throwable ignored) { }
+        out.add(new OpenCodeClient.ToolDef("volume",
+                "Change media volume, or read it with action=up/down/set.",
+                schema(volProps, new String[]{"action"})));
+
+        JSONObject urlArg = props("url", "http(s) URL");
+        out.add(new OpenCodeClient.ToolDef("open_url",
+                "Open a URL in the headset browser.",
+                schema(urlArg, new String[]{"url"})));
+
+        JSONObject queryArg = props("query", "Search query");
+        out.add(new OpenCodeClient.ToolDef("web_search",
+                "Search the web now and return the top results (title, URL, snippet) as text. "
+                        + "Use fetch_url to read a result in detail.",
+                schema(queryArg, new String[]{"query"})));
+
+        JSONObject fetchArg = props("url", "http(s) URL to read");
+        out.add(new OpenCodeClient.ToolDef("fetch_url",
+                "Fetch a web page and return its readable text (first ~4000 chars).",
+                schema(fetchArg, new String[]{"url"})));
+
+        out.add(new OpenCodeClient.ToolDef("current_app",
+                "Show which app/window is currently in front.",
+                schema(new JSONObject(), new String[]{})));
+
+        out.add(new OpenCodeClient.ToolDef("get_time",
+                "Current date, time and timezone.",
+                schema(new JSONObject(), new String[]{})));
+
+        out.add(new OpenCodeClient.ToolDef("get_battery",
+                "Battery level and charging state.",
+                schema(new JSONObject(), new String[]{})));
+
+        out.add(new OpenCodeClient.ToolDef("screenshot",
+                "Save a screenshot to a file for the user (you cannot see it). "
+                        + "Use read_screen if you need to read what is on screen.",
+                schema(new JSONObject(), new String[]{})));
+
+        out.add(new OpenCodeClient.ToolDef("read_screen",
+                "Look at the current screen: captures a temporary screenshot, attaches it to the model, "
+                        + "and deletes the image file immediately after capture.",
+                schema(new JSONObject(), new String[]{})));
+
+        JSONObject winProps = props("action", "left, right, up, down or center");
+        try {
+            winProps.put("app", prop("string",
+                    "Target package (default: the agent panel com.picoxr.vragent)"));
+            winProps.put("step", prop("number", "Movement step, default 0.06"));
+        } catch (Throwable ignored) { }
+        out.add(new OpenCodeClient.ToolDef("window_control",
+                "Move an overlay window/panel in VR space (left/right/up/down/center).",
+                schema(winProps, new String[]{"action"})));
+
+        // ---- destructive (require confirmation) ----
+        out.add(new OpenCodeClient.ToolDef("uninstall_app",
+                "DESTRUCTIVE: uninstall an app. The user must confirm.",
+                schema(props("app", "App name or package"), new String[]{"app"})));
+
+        out.add(new OpenCodeClient.ToolDef("clear_app_data",
+                "DESTRUCTIVE: clear all data of an app. The user must confirm.",
+                schema(props("app", "App name or package"), new String[]{"app"})));
+
+        JSONObject rebootProps = props("mode", "system (default), recovery or bootloader");
+        out.add(new OpenCodeClient.ToolDef("reboot",
+                "DESTRUCTIVE: reboot the headset. The user must confirm.",
+                schema(rebootProps, new String[]{})));
+
+        out.add(new OpenCodeClient.ToolDef("shutdown",
+                "DESTRUCTIVE: power off the headset. The user must confirm.",
+                schema(new JSONObject(), new String[]{})));
+
+        JSONObject setProps = props("namespace", "system, secure or global");
+        try {
+            setProps.put("key", prop("string", "Setting key"));
+            setProps.put("value", prop("string", "New value"));
+        } catch (Throwable ignored) { }
+        out.add(new OpenCodeClient.ToolDef("write_setting",
+                "DESTRUCTIVE: write an Android settings entry. The user must confirm.",
+                schema(setProps, new String[]{"namespace", "key", "value"})));
+
+        out.add(new OpenCodeClient.ToolDef("delete_file",
+                "DESTRUCTIVE: delete a file or directory under /sdcard. The user must confirm.",
+                schema(props("path", "Absolute path"), new String[]{"path"})));
+
+        return out;
+    }
+
+    public static String execute(Context ctx, String name, JSONObject args) {
+        args = args == null ? new JSONObject() : args;
+        try {
+            if ("list_apps".equals(name)) return listApps(ctx);
+            if ("open_app".equals(name)) return openApp(ctx, args.optString("app"));
+            if ("close_app".equals(name)) return closeApp(ctx, args.optString("app"));
+            if ("media_control".equals(name)) return mediaControl(ctx, args.optString("action"));
+            if ("volume".equals(name)) return volume(ctx, args);
+            if ("open_url".equals(name)) return openUrl(ctx, args.optString("url"));
+            if ("web_search".equals(name)) return webSearch(args.optString("query"));
+            if ("fetch_url".equals(name)) return fetchUrl(args.optString("url"));
+            if ("current_app".equals(name)) return currentApp();
+            if ("get_time".equals(name)) return getTime();
+            if ("get_battery".equals(name)) return getBattery(ctx);
+            if ("screenshot".equals(name)) return screenshot(ctx);
+            if ("read_screen".equals(name)) return readScreen(ctx);
+            if ("window_control".equals(name)) return windowControl(ctx, args);
+
+            if ("uninstall_app".equals(name)) return uninstallApp(ctx, args.optString("app"));
+            if ("clear_app_data".equals(name)) return clearAppData(ctx, args.optString("app"));
+            if ("reboot".equals(name)) return reboot(args.optString("mode", "system"));
+            if ("shutdown".equals(name)) return su("reboot -p", 5000);
+            if ("write_setting".equals(name)) {
+                return writeSetting(args.optString("namespace"),
+                        args.optString("key"), args.optString("value"));
+            }
+            if ("delete_file".equals(name)) return deleteFile(args.optString("path"));
+
+            return "ERROR: unknown tool " + name;
+        } catch (Throwable t) {
+            Log.e(TAG, "tool " + name + " failed", t);
+            return "ERROR: " + t;
+        }
+    }
+
+    // ---------------- SAFE tools ----------------
+
+    private static String listApps(Context ctx) {
+        PackageManager pm = ctx.getPackageManager();
+        Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> list = pm.queryIntentActivities(i, 0);
+        final List<String[]> rows = new ArrayList<String[]>();
+        for (ResolveInfo ri : list) {
+            String pkg = ri.activityInfo.packageName;
+            String label = ri.loadLabel(pm).toString();
+            if ("com.picovr.settings".equals(pkg)) label = "设置 (PICO)";
+            else if ("com.android.settings".equals(pkg)) label = "设置 (Android 原生)";
+            rows.add(new String[]{label, pkg});
+        }
+        Collections.sort(rows, new Comparator<String[]>() {
+            @Override public int compare(String[] a, String[] b) {
+                return a[0].compareToIgnoreCase(b[0]);
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        int n = Math.min(rows.size(), MAX_APPS);
+        for (int k = 0; k < n; k++) {
+            sb.append(rows.get(k)[0]).append(" | ").append(rows.get(k)[1]).append('\n');
+        }
+        if (rows.size() > n) sb.append("... (").append(rows.size() - n).append(" more)");
+        return sb.toString();
+    }
+
+    private static String openApp(Context ctx, String query) {
+        String pkg = resolvePackage(ctx, query);
+        if (pkg == null) return "ERROR: app not found: " + query + "\n" + suggest(ctx, query);
+        PackageManager pm = ctx.getPackageManager();
+        Intent launch = pm.getLaunchIntentForPackage(pkg);
+        if (launch == null) return "ERROR: " + pkg + " has no launchable activity";
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(launch);
+        return "OK: opened " + pkg;
+    }
+
+    private static String closeApp(Context ctx, String query) {
+        String pkg = resolvePackage(ctx, query);
+        if (pkg == null) return "ERROR: app not found: " + query;
+        if (pkg.equals(ctx.getPackageName())) return "ERROR: refusing to close myself";
+        return su("am force-stop " + pkg, 8000) + "\nclosed " + pkg;
+    }
+
+    private static String mediaControl(Context ctx, String action) {
+        int code;
+        if ("play_pause".equals(action)) code = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE;
+        else if ("play".equals(action)) code = KeyEvent.KEYCODE_MEDIA_PLAY;
+        else if ("pause".equals(action)) code = KeyEvent.KEYCODE_MEDIA_PAUSE;
+        else if ("next".equals(action)) code = KeyEvent.KEYCODE_MEDIA_NEXT;
+        else if ("previous".equals(action)) code = KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+        else if ("stop".equals(action)) code = KeyEvent.KEYCODE_MEDIA_STOP;
+        else return "ERROR: unknown action " + action;
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return "ERROR: no AudioManager";
+        long now = android.os.SystemClock.uptimeMillis();
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now,
+                KeyEvent.ACTION_DOWN, code, 0));
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now,
+                KeyEvent.ACTION_UP, code, 0));
+        return "OK: media " + action;
+    }
+
+    private static String volume(Context ctx, JSONObject args) {
+        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return "ERROR: no AudioManager";
+        String action = args.optString("action", "");
+        int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        if ("up".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
+        else if ("down".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI);
+        else if ("mute".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI);
+        else if ("unmute".equals(action)) am.adjustStreamVolume(AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI);
+        else if ("set".equals(action)) {
+            int level = Math.max(0, Math.min(100, args.optInt("level", 50)));
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, level * max / 100,
+                    AudioManager.FLAG_SHOW_UI);
+        } else return "ERROR: unknown action " + action;
+        int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+        return "OK: volume " + (max == 0 ? 0 : cur * 100 / max) + "%";
+    }
+
+    private static String openUrl(Context ctx, String url) {
+        if (url == null || url.isEmpty()) return "ERROR: empty url";
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            url = "https://" + url;
+        }
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            ctx.startActivity(i);
+            return "OK: opened " + url;
+        } catch (Throwable t) {
+            return "ERROR: no app can open URLs (" + t + ")";
+        }
+    }
+
+    /**
+     * Real web search: fetch the HTML result page and return titles/URLs/
+     * snippets as text, so the model can answer with current information.
+     * DuckDuckGo first, Bing as fallback.
+     */
+    private static String webSearch(String query) {
+        if (query == null || query.trim().isEmpty()) return "ERROR: empty query";
+        String q = query.trim();
+        String out = searchBingRss(q);
+        if (out == null) out = searchDuckDuckGo(q);
+        if (out == null) out = searchBing(q);
+        if (out == null) return "ERROR: web search failed (network blocked?)";
+        return out;
+    }
+
+    /** Bing RSS is much more stable than scraping the HTML result page. */
+    private static String searchBingRss(String query) {
+        try {
+            String url = "https://www.bing.com/search?q="
+                    + URLEncoder.encode(query, "UTF-8") + "&format=rss";
+            String xml = httpGet(url);
+            if (xml == null) return null;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "(?s)<item>(.*?)</item>").matcher(xml);
+            StringBuilder sb = new StringBuilder("Search results for: " + query + "\n");
+            int n = 0;
+            while (m.find() && n < 6) {
+                String block = m.group(1);
+                String title = xmlTag(block, "title");
+                String link = xmlTag(block, "link");
+                String desc = xmlTag(block, "description");
+                String date = xmlTag(block, "pubDate");
+                if (title.isEmpty() || link.isEmpty()) continue;
+                n++;
+                sb.append(n).append(". ").append(title).append('\n')
+                        .append(link).append('\n');
+                if (!desc.isEmpty()) sb.append(desc).append('\n');
+                if (!date.isEmpty()) sb.append(date).append('\n');
+                sb.append('\n');
+            }
+            return n == 0 ? null : sb.toString().trim();
+        } catch (Throwable t) {
+            Log.w(TAG, "bing rss failed", t);
+            return null;
+        }
+    }
+
+    private static String xmlTag(String block, String tag) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?s)<" + tag + ">(.*?)</" + tag + ">").matcher(block);
+        if (!m.find()) return "";
+        return unescapeXml(m.group(1));
+    }
+
+    private static String unescapeXml(String s) {
+        String r = s.replaceAll("(?s)<[^>]+>", " ");
+        return r.replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&apos;", "'")
+                .replace("&#39;", "'").replace("&amp;", "&")
+                .replaceAll("\\s+", " ").trim();
+    }
+
+    private static String searchDuckDuckGo(String query) {
+        try {
+            String url = "https://html.duckduckgo.com/html/?q="
+                    + URLEncoder.encode(query, "UTF-8");
+            String html = httpGet(url);
+            if (html == null) return null;
+            java.util.regex.Pattern block = java.util.regex.Pattern.compile(
+                    "(?s)class=\"result__body\".*?class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>.*?</h2>\\s*(?:<a class=\"result__snippet\"[^>]*>)?(.*?)(?:</a>|</div>)");
+            java.util.regex.Matcher m = block.matcher(html);
+            StringBuilder sb = new StringBuilder("Search results for: " + query + "\n");
+            int n = 0;
+            while (m.find() && n < 6) {
+                String href = decodeDdgHref(m.group(1));
+                String title = stripHtml(m.group(2));
+                String snippet = stripHtml(m.group(3));
+                if (title.isEmpty() || href.isEmpty()) continue;
+                n++;
+                sb.append(n).append(". ").append(title).append('\n')
+                        .append(href).append('\n');
+                if (!snippet.isEmpty()) sb.append(snippet).append('\n');
+                sb.append('\n');
+            }
+            return n == 0 ? null : sb.toString().trim();
+        } catch (Throwable t) {
+            Log.w(TAG, "ddg search failed", t);
+            return null;
+        }
+    }
+
+    private static String searchBing(String query) {
+        try {
+            String url = "https://www.bing.com/search?q="
+                    + URLEncoder.encode(query, "UTF-8") + "&setlang=zh-cn";
+            String html = httpGet(url);
+            if (html == null) return null;
+            java.util.regex.Pattern block = java.util.regex.Pattern.compile(
+                    "(?s)<li class=\"b_algo\".*?<h2[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>.*?(?:<p[^>]*>(.*?)</p>)?.*?</li>");
+            java.util.regex.Matcher m = block.matcher(html);
+            StringBuilder sb = new StringBuilder("Search results for: " + query + "\n");
+            int n = 0;
+            while (m.find() && n < 6) {
+                String href = m.group(1);
+                String title = stripHtml(m.group(2));
+                String snippet = stripHtml(m.group(3));
+                if (title.isEmpty() || href.isEmpty()) continue;
+                n++;
+                sb.append(n).append(". ").append(title).append('\n')
+                        .append(href).append('\n');
+                if (!snippet.isEmpty()) sb.append(snippet).append('\n');
+                sb.append('\n');
+            }
+            return n == 0 ? null : sb.toString().trim();
+        } catch (Throwable t) {
+            Log.w(TAG, "bing search failed", t);
+            return null;
+        }
+    }
+
+    private static String httpGet(String url) {
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                            + "(KHTML, like Gecko) Chrome/122.0 Safari/537.36");
+            c.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return null;
+            InputStream in = c.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0 && total < 800000) {
+                bos.write(buf, 0, n);
+                total += n;
+            }
+            in.close();
+            return new String(bos.toByteArray(), "UTF-8");
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static String decodeDdgHref(String href) {
+        try {
+            String h = href;
+            int i = h.indexOf("uddg=");
+            if (i >= 0) {
+                String enc = h.substring(i + 5);
+                int amp = enc.indexOf('&');
+                if (amp >= 0) enc = enc.substring(0, amp);
+                h = java.net.URLDecoder.decode(enc, "UTF-8");
+            }
+            if (h.startsWith("//")) h = "https:" + h;
+            return h;
+        } catch (Throwable t) {
+            return href;
+        }
+    }
+
+    private static String stripHtml(String s) {
+        if (s == null) return "";
+        String r = s.replaceAll("(?s)<[^>]+>", " ");
+        r = r.replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'")
+                .replace("&hellip;", "…").replace("&#x27;", "'");
+        return r.replaceAll("\\s+", " ").trim();
+    }
+
+    private static String fetchUrl(String url) {
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+            return "ERROR: only http(s) URLs";
+        }
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(url).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(20000);
+            c.setRequestProperty("User-Agent",
+                    "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+            c.setInstanceFollowRedirects(true);
+            int code = c.getResponseCode();
+            InputStream in = (code >= 200 && code < 300) ? c.getInputStream() : c.getErrorStream();
+            if (in == null) return "ERROR: HTTP " + code;
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n, total = 0;
+            while ((n = in.read(buf)) > 0 && total < 600000) {
+                bos.write(buf, 0, n);
+                total += n;
+            }
+            in.close();
+            String html = new String(bos.toByteArray(), "UTF-8");
+            String text = htmlToText(html);
+            if (text.length() > 4000) text = text.substring(0, 4000) + "\n...(truncated)";
+            return text;
+        } catch (Throwable t) {
+            return "ERROR: fetch failed: " + t;
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static String currentApp() {
+        String out = su("dumpsys window | grep -m1 -E 'mCurrentFocus|mFocusedApp'", 8000);
+        if (out == null || out.trim().isEmpty()) {
+            out = su("dumpsys activity activities | grep -m1 mResumedActivity", 8000);
+        }
+        return out == null || out.trim().isEmpty() ? "unknown" : out.trim();
+    }
+
+    private static String getTime() {
+        SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss EEEE", Locale.getDefault());
+        return f.format(new Date()) + "  (" + java.util.TimeZone.getDefault().getID() + ")";
+    }
+
+    private static String getBattery(Context ctx) {
+        try {
+            Intent i = ctx.registerReceiver(null, new android.content.IntentFilter(
+                    Intent.ACTION_BATTERY_CHANGED));
+            if (i == null) return "unknown";
+            int level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+            int status = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            int pct = scale > 0 ? level * 100 / scale : level;
+            String st = status == BatteryManager.BATTERY_STATUS_CHARGING ? "charging"
+                    : status == BatteryManager.BATTERY_STATUS_FULL ? "full"
+                    : status == BatteryManager.BATTERY_STATUS_DISCHARGING ? "discharging" : "idle";
+            return pct + "% (" + st + ")";
+        } catch (Throwable t) {
+            return "unknown";
+        }
+    }
+
+    private static String screenshot(Context ctx) {
+        java.io.File f = new java.io.File(ctx.getExternalFilesDir(null),
+                "screenshot-" + System.currentTimeMillis() + ".png");
+        String out = su("screencap -p " + quote(f.getAbsolutePath()), 10000);
+        if (!f.exists()) return "ERROR: screenshot failed " + out;
+        return "OK: " + f.getAbsolutePath();
+    }
+
+    /**
+     * Capture the screen into memory as a downscaled JPEG and delete the temp
+     * PNG immediately. The image is handed to the model on the next request.
+     */
+    private static String readScreen(Context ctx) {
+        byte[] jpeg = captureScreenJpeg(ctx, 1280, 80);
+        if (jpeg == null || jpeg.length == 0) return "ERROR: screenshot failed";
+        sPendingImage = Base64.encodeToString(jpeg, Base64.NO_WRAP);
+        return "OK: screenshot captured (" + (jpeg.length / 1024)
+                + " KB), attached to the next message; temp file deleted.";
+    }
+
+    private static byte[] captureScreenJpeg(Context ctx, int maxWidth, int quality) {
+        java.io.File f = new java.io.File(ctx.getCacheDir(),
+                "screen-" + System.currentTimeMillis() + ".png");
+        Bitmap bmp = null;
+        Bitmap scaled = null;
+        try {
+            su("screencap -p " + quote(f.getAbsolutePath()), 10000);
+            if (!f.exists()) return null;
+            BitmapFactory.Options probe = new BitmapFactory.Options();
+            probe.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), probe);
+            if (probe.outWidth <= 0) return null;
+            int sample = 1;
+            while (probe.outWidth / sample > maxWidth * 2) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            bmp = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+            if (bmp == null) return null;
+            // screencap on this headset is a side-by-side stereo eye buffer;
+            // keeping both halves makes text unreadably small for the model.
+            Bitmap src = bmp;
+            if (bmp.getWidth() >= bmp.getHeight() * 1.8) {
+                int side = bmp.getHeight();
+                src = Bitmap.createBitmap(bmp, 0, 0, side, side);
+            }
+            int w = Math.min(maxWidth, src.getWidth());
+            int h = src.getHeight() * w / src.getWidth();
+            scaled = Bitmap.createScaledBitmap(src, w, h, true);
+            if (src != bmp && src != scaled) src.recycle();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+            return bos.toByteArray();
+        } catch (Throwable t) {
+            Log.e(TAG, "captureScreenJpeg failed", t);
+            return null;
+        } finally {
+            if (scaled != null) scaled.recycle();
+            if (bmp != null && bmp != scaled) bmp.recycle();
+            // Privacy: never keep the screenshot on disk.
+            try { f.delete(); } catch (Throwable ignored) { }
+        }
+    }
+
+    private static String windowControl(Context ctx, JSONObject args) {
+        String action = args.optString("action", "");
+        float step = (float) args.optDouble("step", 0.06);
+        float dx = 0, dy = 0;
+        boolean center = false;
+        if ("left".equals(action)) dx = -step;
+        else if ("right".equals(action)) dx = step;
+        else if ("up".equals(action)) dy = step;
+        else if ("down".equals(action)) dy = -step;
+        else if ("center".equals(action)) center = true;
+        else return "ERROR: unknown action " + action;
+        Intent i = new Intent("com.picoxr.winbridge.CMD");
+        i.putExtra("pkg", args.optString("app", "com.picoxr.vragent"));
+        i.putExtra("dx", dx);
+        i.putExtra("dy", dy);
+        i.putExtra("center", center);
+        ctx.sendBroadcast(i);
+        return "OK: window " + action;
+    }
+
+    // ---------------- DESTRUCTIVE tools ----------------
+
+    private static String uninstallApp(Context ctx, String query) {
+        String pkg = resolvePackage(ctx, query);
+        if (pkg == null) return "ERROR: app not found: " + query;
+        if (pkg.equals(ctx.getPackageName())) return "ERROR: refusing to uninstall myself";
+        return su("pm uninstall --user 0 " + pkg, 60000);
+    }
+
+    private static String clearAppData(Context ctx, String query) {
+        String pkg = resolvePackage(ctx, query);
+        if (pkg == null) return "ERROR: app not found: " + query;
+        if (pkg.equals(ctx.getPackageName())) return "ERROR: refusing to clear my own data";
+        return su("pm clear " + pkg, 30000);
+    }
+
+    private static String reboot(String mode) {
+        String arg = "reboot";
+        if ("recovery".equals(mode)) arg = "reboot recovery";
+        else if ("bootloader".equals(mode)) arg = "reboot bootloader";
+        su(arg, 3000);
+        return "OK: reboot requested";
+    }
+
+    private static String writeSetting(String ns, String key, String value) {
+        if (!"system".equals(ns) && !"secure".equals(ns) && !"global".equals(ns)) {
+            return "ERROR: namespace must be system/secure/global";
+        }
+        if (key == null || key.isEmpty()) return "ERROR: empty key";
+        return su("settings put " + ns + " " + key + " " + quote(value), 10000);
+    }
+
+    private static String deleteFile(String path) {
+        if (path == null || path.isEmpty() || "/".equals(path)) return "ERROR: invalid path";
+        if (!path.startsWith("/sdcard/") && !path.startsWith("/storage/")
+                && !path.startsWith("/data/local/tmp/")) {
+            return "ERROR: only /sdcard, /storage and /data/local/tmp are allowed";
+        }
+        return su("rm -rf -- " + quote(path), 15000);
+    }
+
+    // ---------------- helpers ----------------
+
+    private static String resolvePackage(Context ctx, String query) {
+        if (query == null) return null;
+        String q = query.trim();
+        if (q.isEmpty()) return null;
+        PackageManager pm = ctx.getPackageManager();
+        if (q.contains(".")) {
+            try {
+                pm.getPackageInfo(q, 0);
+                return q;
+            } catch (Throwable ignored) { }
+        }
+        String norm = q.toLowerCase(Locale.ROOT).replace(" ", "");
+        Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> list = pm.queryIntentActivities(i, 0);
+        String exact = null;
+        String startsWith = null;
+        String preferredStarts = null;
+        String contains = null;
+        for (ResolveInfo ri : list) {
+            String label = ri.loadLabel(pm).toString();
+            String pkg = ri.activityInfo.packageName;
+            String ln = label.toLowerCase(Locale.ROOT).replace(" ", "");
+            boolean pico = pkg.contains("picovr") || pkg.contains("pico");
+            if (ln.equals(norm)) {
+                // Prefer PICO's own app when labels collide (e.g. 设置).
+                if (pico) return pkg;
+                if (exact == null) exact = pkg;
+            } else if (ln.startsWith(norm)) {
+                if (pico && preferredStarts == null) preferredStarts = pkg;
+                else if (startsWith == null) startsWith = pkg;
+            } else if (ln.contains(norm)) {
+                if (contains == null) contains = pkg;
+            }
+        }
+        if (exact != null) return exact;
+        if (preferredStarts != null) return preferredStarts;
+        return startsWith != null ? startsWith : contains;
+    }
+
+    private static String suggest(Context ctx, String query) {
+        PackageManager pm = ctx.getPackageManager();
+        Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> list = pm.queryIntentActivities(i, 0);
+        String q = query == null ? "" : query.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder("close matches: ");
+        int n = 0;
+        for (ResolveInfo ri : list) {
+            String label = ri.loadLabel(pm).toString();
+            if (label.toLowerCase(Locale.ROOT).contains(q)
+                    || ri.activityInfo.packageName.toLowerCase(Locale.ROOT).contains(q)) {
+                sb.append(label).append(" (").append(ri.activityInfo.packageName).append("), ");
+                if (++n >= 8) break;
+            }
+        }
+        return n == 0 ? "no similar app" : sb.toString();
+    }
+
+    private static String su(String cmd, int timeoutMs) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            final StringBuilder sb = new StringBuilder();
+            Thread reader = new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        BufferedReader r = new BufferedReader(new InputStreamReader(
+                                p.getInputStream()));
+                        String line;
+                        while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                        BufferedReader e = new BufferedReader(new InputStreamReader(
+                                p.getErrorStream()));
+                        while ((line = e.readLine()) != null) sb.append(line).append('\n');
+                    } catch (Throwable ignored) { }
+                }
+            });
+            reader.start();
+            p.waitFor();
+            reader.join(500);
+            String out = sb.toString().trim();
+            return out.isEmpty() ? "OK" : out;
+        } catch (Throwable t) {
+            return "ERROR: su failed: " + t;
+        }
+    }
+
+    private static String quote(String s) {
+        if (s == null) return "''";
+        return "'" + s.replace("'", "'\\''") + "'";
+    }
+
+    private static String htmlToText(String html) {
+        String s = html;
+        s = s.replaceAll("(?is)<script.*?</script>", " ");
+        s = s.replaceAll("(?is)<style.*?</style>", " ");
+        s = s.replaceAll("(?is)<head.*?</head>", " ");
+        s = s.replaceAll("(?s)<!--.*?-->", " ");
+        s = s.replaceAll("(?i)<br\\s*/?>", "\n");
+        s = s.replaceAll("(?i)</p>", "\n");
+        s = s.replaceAll("(?s)<[^>]+>", " ");
+        s = s.replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'");
+        s = s.replaceAll("[ \\t\\x0B\\f\\r]+", " ");
+        s = s.replaceAll("\\n\\s*\\n+", "\n");
+        return s.trim();
+    }
+
+    private static JSONObject schema(JSONObject properties, String[] required) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("type", "object");
+            o.put("properties", properties);
+            JSONArray r = new JSONArray();
+            for (String s : required) r.put(s);
+            o.put("required", r);
+            return o;
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
+    private static JSONObject props(String name, String desc) {
+        JSONObject p = new JSONObject();
+        try {
+            p.put(name, prop("string", desc));
+        } catch (Throwable ignored) { }
+        return p;
+    }
+
+    private static JSONObject prop(String type, String desc) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("type", type);
+            o.put("description", desc);
+            return o;
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+}

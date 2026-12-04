@@ -1,0 +1,247 @@
+# VR Agent — PICO 4 悬浮助手
+
+PICO 4 上的 2D 悬浮 Agent：
+
+- `TYPE_APPLICATION_OVERLAY` 悬浮窗，经 WinBridge 变成 dock 上方的 PICO 面板；
+- 语音输入复用系统讯飞输入法（LSPosed hook，程序化开始/停止，**不弹键盘**）；
+- 语音结果通过广播直接送到悬浮窗（不依赖 InputConnection）；
+- TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底；
+- 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`；
+- 工具/危险操作二次确认（M2 待做）。
+
+## 悬浮窗里的语音是怎么工作的
+
+overlay 窗口在 WinBridge 的虚拟显示上，WMS 不会给它窗口焦点，系统
+InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的输入框**：
+
+```
+点 🎤
+  → VOICE_START (overlay=true)
+      → 讯飞 IME hook: dkg.F() → coz.a(true,true,0)
+          → 引擎识别
+              → cpb.onResultCallBack (hook)
+                  → 汇总 result/pgs/last
+                  → 广播 IME_RESULT { text, last }
+                      → 悬浮窗显示文本
+                          → 停顿/结束自动发送
+```
+
+- `VOICE_START` 带 `overlay=true` 时，hook 会 **跳过 `dkg.a` 的 commitText**，
+  避免把文字输入到背后的其它应用；
+- 识别结果按 IME 自己的 `pgs=apd` 规则累加，`last=true` 后自动发送；
+- 键盘输入不支持（这是用户明确要求的取舍）。
+
+## 当前状态
+
+| 模块 | 状态 |
+|---|---|
+| 悬浮窗（WinBridge 面板） | ✅ |
+| 讯飞语音（不弹键盘、直接进悬浮窗） | ✅ |
+| TTS（中英混合，讯飞引擎） | ✅ |
+| TTS 兜底（sherpa-onnx） | ✅ |
+| OpenCode Go 流式对话 + 工具调用 | ✅ |
+| 工具：应用/窗口/媒体/搜索/设备 | ✅ |
+| 读屏（多模态，阅后即删） | ✅ |
+| 危险操作二次确认 | ✅ |
+| 会话持久化 | ✅ |
+| 手柄快捷键召唤 | ⏳（暂不做） |
+
+## 安装
+
+### 1. （可选）系统 TTS 引擎
+
+PICO 系统没有自带 TTS。**本仓库不附带第三方 TTS 引擎 APK**（版权原因）。
+
+- 推荐安装你有权使用的离线 TTS 引擎（例如讯飞语音引擎），并设为默认：
+
+```sh
+adb shell settings put secure tts_default_synth <engine.package>
+adb shell cmd package query-services -a android.intent.action.TTS_SERVICE
+```
+
+- 不安装也可以：App 会自动回退到 sherpa-onnx 离线模型（需要自备模型文件，
+  见“TTS 实现”）。
+
+### 2. VR Agent
+
+```powershell
+cd PICO-VRAgent
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+adb install -r VrAgent.apk
+```
+
+LSPosed：
+
+- 启用 **VR Agent**；
+- 作用域：`com.iflytek.inputmethod.pico`（必需）、`com.picovr.systemext`（预留）；
+- **重启**（IME 进程会缓存模块代码，改 hook 后必须重启 IME/设备）。
+
+授权：
+
+```sh
+# 讯飞输入法需要麦克风权限（默认未授予）
+adb shell su -c "pm grant com.iflytek.inputmethod.pico android.permission.RECORD_AUDIO"
+```
+
+## API Key
+
+打开 “VR Agent” → 填入 OpenCode Go API Key → 保存。
+也可以推到文件（避免 VR 键盘输入长 Key）：
+
+```sh
+adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode_key.txt
+```
+
+## 使用
+
+- 从桌面/应用列表启动 “VR Agent” 会**直接打开悬浮窗**（不再先显示设置页），
+  悬浮窗出现在 dock 上方，**每次打开都是新对话**。
+- 设置页从悬浮窗右上角 `⚙` 打开；设置页里也有“打开面板/停止面板”。
+- 悬浮窗只保留核心功能：对话、▲/▼ 翻页按钮、语音文本、🎤（自动发送，
+  没有发送按钮），右上角 `＋` 新对话 / `⚙` 设置 / `—` 收起；不显示标题和模型名。
+- 翻页用按钮而不是拖动，避免和 WinBridge 的面板拖动冲突。
+- 语音：点 🎤 → 说话 → 识别文本实时显示 → 停顿/结束自动发送；
+  再点 🎤 停止。
+- 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
+  漏字或断句错误，请结合上下文推断真实意图。
+- 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 滑杆。
+- 模型、TTS、语速、System Prompt、清空会话等在 ⚙ 设置页。
+
+## 工具
+
+模型通过 OpenAI 兼容的 `tools` / `tool_calls` 调用，面板会显示执行结果。
+
+**普通工具（直接执行）**
+
+| 工具 | 说明 |
+|---|---|
+| `list_apps` | 列出可启动应用（label \| package） |
+| `open_app` | 按名称/包名打开应用 |
+| `close_app` | 强制停止应用 |
+| `media_control` | 播放/暂停/上一首/下一首/停止 |
+| `volume` | 音量加/减/设置/静音 |
+| `open_url` | 用头显浏览器打开 URL |
+| `web_search` | 打开搜索结果页（Bing） |
+| `fetch_url` | 抓取网页正文给模型总结 |
+| `current_app` | 当前前台应用/窗口 |
+| `get_time` | 当前时间/时区 |
+| `get_battery` | 电量/充电状态 |
+| `screenshot` | 截图保存成文件给用户（模型看不到） |
+| `read_screen` | 读取当前屏幕：临时截图发给模型，**拍完立即删文件**，图像只存在于内存且不写入会话 |
+| `window_control` | 移动悬浮面板：left/right/up/down/center |
+
+`window_control` 通过 WinBridge 在 system_server 里的广播命令通道
+（`com.picoxr.winbridge.CMD`）修改面板的归一化位置，只对 WinBridge
+桥接的 overlay 面板生效。
+
+**危险工具（必须二次确认）**
+
+| 工具 | 说明 |
+|---|---|
+| `uninstall_app` | 卸载应用 |
+| `clear_app_data` | 清除应用数据 |
+| `reboot` / `shutdown` | 重启 / 关机 |
+| `write_setting` | 写 Android settings |
+| `delete_file` | 删除 /sdcard 下的文件 |
+
+模型调用危险工具时，面板底部出现红色确认条（操作描述 + 取消/确认执行），
+确认后才真正执行；拒绝或关闭面板会取消并把结果回传给模型。
+
+### 读屏与隐私
+
+`read_screen` 的实现：
+
+1. `screencap` 到 app 私有 cache 目录（`screen-*.png`）；
+2. 只保留左眼画面，缩放到 1280px，转 JPEG；
+3. **立即删除临时 PNG**；
+4. JPEG 以 base64 只附加到下一轮请求（不写入历史、不落盘）；
+5. 模型答完后清空内存里的 base64。
+
+`deepseek-v4.1-flash` 的 `modalities.input` 包含
+`image/jpeg|png|gif|webp`，可以直接读图。
+
+## 会话持久化
+
+对话历史（含 tool_calls / tool 结果）和 `x-opencode-session` 保存在
+`SharedPreferences("vragent")`，重开面板会恢复最近几条消息；“新对话”清空。
+
+## TTS 实现
+
+1. **首选**：系统 TTS 引擎（`com.iflytek.speechsuite`），
+   `android.speech.tts.TextToSpeech`，中英混合、离线、低延迟。
+2. **兜底**：sherpa-onnx
+   - 中文：`matcha-icefall-zh-en`（快）
+   - 英文：`vits-melo-tts-zh_en`
+   - 纯中文最后兜底：`vits-piper-zh_CN-xiao_ya-medium`
+
+模型目录（仅系统 TTS 不可用时使用）：
+
+```
+/sdcard/Android/data/com.picoxr.vragent/files/tts/
+```
+
+## 调试命令
+
+```sh
+# TTS 测试
+adb shell am broadcast -a com.picoxr.vragent.TTS_TEST -p com.picoxr.vragent
+adb shell "am broadcast -a com.picoxr.vragent.TTS_TEST \
+  --es text '你好，我是你的 VR Agent。' -p com.picoxr.vragent"
+
+# 直接打开设置页（正常启动 App 会直接开悬浮窗）
+adb shell am start -n com.picoxr.vragent/.MainActivity --ez settings true
+
+# 打开 / 收起 / 清空会话（每次打开都是新对话）
+adb shell am broadcast -a com.picoxr.vragent.SHOW_UI -p com.picoxr.vragent
+adb shell am broadcast -a com.picoxr.vragent.HIDE_UI -p com.picoxr.vragent
+adb shell am broadcast -a com.picoxr.vragent.CLEAR_UI -p com.picoxr.vragent
+
+# 直接发一条消息
+adb shell "am broadcast -a com.picoxr.vragent.SEND_TEXT \
+  --es text '你好' -p com.picoxr.vragent"
+
+# 语音开始/停止
+adb shell am broadcast -a com.picoxr.vragent.VOICE -p com.picoxr.vragent
+
+# 确认/拒绝危险操作（UI 按钮的等价命令）
+adb shell "am broadcast -a com.picoxr.vragent.CONFIRM --ez approve true -p com.picoxr.vragent"
+
+# 直接移动面板（WinBridge 命令通道）
+adb shell "am broadcast -a com.picoxr.winbridge.CMD --es pkg com.picoxr.vragent --ef dx -0.08 --ef dy 0.04"
+
+# 模拟一条语音识别结果（测试悬浮窗显示/自动发送）
+adb shell "am broadcast -a com.picoxr.vragent.IME_RESULT \
+  --es text '你好' --ez last true -p com.picoxr.vragent"
+
+# 日志
+adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
+```
+
+> `--es text "带 空格 的句子"` 在 adb shell 里会被拆开，请用
+> `adb shell "am broadcast ... --es text '带 空格 的句子' ..."`。
+
+## OpenCode Go
+
+- Base：`https://opencode.ai/inference/go`
+- 模型：`GET /v1/models`
+- 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
+- 用量：`GET /v1/usage`
+- Header：`Authorization`、`User-Agent: PicoVrAgent/0.1`、
+  `x-opencode-session`（每会话稳定 UUID）
+
+默认模型：`deepseek-v4.1-flash`。
+
+## 已知限制
+
+- 改 hook 后必须重启 IME 进程/设备，否则讯飞进程仍运行旧模块代码。
+- 冷启动后如果键盘从未出现过，`app.dkg` 可能还没创建；hook 会退回
+  `coz.a(true,true,0)` 直接启动引擎，识别结果仍由 `cpb` 回调广播。
+- 系统 TTS 引擎首次启动会申请权限（已授权后不再弹）；本仓库不附带引擎 APK。
+- sherpa 兜底的英文（MeloTTS）在 XR2 上较慢（RTF≈3），仅作备用。
+- 手柄快捷键召唤尚未实现。
+- 读屏截图只存在于内存，答完即清；详见“工具”里的 `read_screen`。
+
+## 许可证
+
+GPL-3.0（依赖的 LSPosed API 为 GPL-3.0）。见 `LICENSE` 和
+`THIRD_PARTY_NOTICES.md`。

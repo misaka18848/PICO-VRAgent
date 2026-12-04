@@ -1,0 +1,866 @@
+package com.picoxr.vragent;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputType;
+import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * Compact floating agent panel. Visual language follows PICO's own settings
+ * app (decompiled palette): dark #292929 surfaces, #393943 cards, purple
+ * #6656BE accent, 24dp-style rounding.
+ *
+ * <p>Only core chat controls live here: transcript, mic, send, scroll
+ * up/down (dragging the ray would move the panel), new chat, settings and
+ * close. Model/TTS/system-prompt settings are in {@link MainActivity}.</p>
+ */
+public final class AgentOverlay {
+
+    private static final String TAG = "VrAgentUi";
+    private static final String IME_PACKAGE = "com.iflytek.inputmethod.pico";
+    private static final String PREFS = "vragent";
+    private static final String KEY_HISTORY = "history";
+    private static final String KEY_SESSION = "session_id";
+    private static final int MAX_ROUNDS = 8;
+    private static final int MAX_CONTEXT = 30;
+
+    // PICO OS UI palette (from com.picovr.settings resources).
+    private static final int COLOR_BG = 0xD9292929;
+    private static final int COLOR_CARD = 0xFF393943;
+    private static final int COLOR_CARD_SOFT = 0x3329292D;
+    private static final int COLOR_ACCENT = 0xFF6656BE;
+    private static final int COLOR_ACCENT_LIGHT = 0xFF927CFF;
+    private static final int COLOR_TEXT = 0xFFEEEEEE;
+    private static final int COLOR_TEXT2 = 0xFFC6C6C6;
+    private static final int COLOR_DANGER = 0xFFDD434D;
+    private static final int COLOR_DANGER_BG = 0xF23A1F1F;
+
+    private static final String VOICE_PROMPT =
+            "用户主要通过语音输入（讯飞语音识别）。识别文本可能出现同音字、错别字、漏字、"
+                    + "断句错误或缺少标点。请结合上下文推断用户的真实意图，不要因为字面错误而误解；"
+                    + "关键信息不确定时先用一句话确认。";
+
+    private static final String TOOLS_PROMPT =
+            "You are a VR assistant running inside a PICO 4 headset. "
+                    + "Use the provided tools to control apps, media, volume, URLs, search and device info. "
+                    + "Destructive tools (uninstall_app, clear_app_data, reboot, shutdown, write_setting, delete_file) "
+                    + "are confirmed by the user in the UI: call them and wait for the tool result; never claim success first. "
+                    + "To read what is on screen, call read_screen (the temporary screenshot is deleted after use). "
+                    + "Keep answers short and speakable, in the same language as the user.";
+
+    private final Context context;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final WindowManager wm;
+
+    private View root;
+    private LinearLayout messages;
+    private ScrollView scroll;
+    private EditText input;
+    private Button micButton;
+    private LinearLayout confirmBar;
+    private TextView confirmText;
+
+    private final List<OpenCodeClient.Message> history = new ArrayList<OpenCodeClient.Message>();
+    private String sessionId = UUID.randomUUID().toString();
+    private TextView streamingView;
+    private StringBuilder streamingText;
+    private boolean voiceMode;
+    private boolean sending;
+    private boolean receiverRegistered;
+
+    private List<OpenCodeClient.ToolCall> pendingCalls;
+    private int pendingRound;
+    /** Transient base64 JPEG from read_screen; never written to history. */
+    private volatile String pendingImageBase64;
+
+    private final Runnable autoSend = new Runnable() {
+        @Override
+        public void run() {
+            if (voiceMode && input != null) {
+                String text = input.getText().toString().trim();
+                if (!text.isEmpty()) send();
+            }
+        }
+    };
+
+    private final BroadcastReceiver imeReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent intent) {
+            if (intent == null) return;
+            String action = intent.getAction();
+            if (ImeVoiceBridge.ACTION_RESULT.equals(action)) {
+                String text = intent.getStringExtra("text");
+                boolean last = intent.getBooleanExtra("last", false);
+                if (text != null && input != null) {
+                    input.setText(text);
+                    input.setSelection(text.length());
+                }
+                if (voiceMode) {
+                    handler.removeCallbacks(autoSend);
+                    handler.postDelayed(autoSend, last ? 450 : 1500);
+                }
+                Log.i(TAG, "ime result last=" + last + " text=" + text);
+            } else if (ImeVoiceBridge.ACTION_ERROR.equals(action)) {
+                int code = intent.getIntExtra("code", -1);
+                onError("识别失败 (" + code + ")，请重试");
+                stopVoice();
+            }
+        }
+    };
+
+    public AgentOverlay(Context context) {
+        this.context = context.getApplicationContext();
+        this.wm = (WindowManager) this.context.getSystemService(Context.WINDOW_SERVICE);
+    }
+
+    public boolean isShowing() {
+        return root != null && root.getParent() != null;
+    }
+
+    public void show() {
+        if (isShowing()) return;
+        // Opening the panel always starts a fresh conversation.
+        resetConversation();
+        if (!Settings.canDrawOverlays(context)) {
+            Toast.makeText(context, "需要悬浮窗权限", Toast.LENGTH_LONG).show();
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                context.startActivity(i);
+            } catch (Throwable ignored) { }
+            return;
+        }
+        root = buildView();
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                dp(440), dp(280),
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = dp(80);
+        lp.y = dp(80);
+        try {
+            wm.addView(root, lp);
+            registerReceiver();
+        } catch (Throwable t) {
+            Log.e(TAG, "add overlay failed", t);
+            Toast.makeText(context, "悬浮窗创建失败: " + t, Toast.LENGTH_LONG).show();
+            root = null;
+        }
+    }
+
+    public void hide() {
+        if (pendingCalls != null) {
+            for (OpenCodeClient.ToolCall c : pendingCalls) {
+                history.add(new OpenCodeClient.Message("tool",
+                        "用户关闭了面板，操作取消。", null, c.id));
+            }
+            pendingCalls = null;
+            sending = false;
+            saveHistory();
+        }
+        pendingImageBase64 = null;
+        stopVoice();
+        TtsEngine.get(context).stop();
+        unregisterReceiver();
+        if (root != null && root.getParent() != null) {
+            try { wm.removeView(root); } catch (Throwable ignored) { }
+        }
+        root = null;
+    }
+
+    /** Debug/automation: send a message without touching the UI. */
+    public void sendText(final String text) {
+        if (text == null || text.trim().isEmpty()) return;
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (input == null) return;
+                input.setText(text);
+                input.setSelection(input.getText().length());
+                send();
+            }
+        });
+    }
+
+    /** Debug/automation: toggle voice recognition. */
+    public void toggleVoice() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (voiceMode) stopVoice(); else startVoice();
+            }
+        });
+    }
+
+    /** Debug/automation: approve or reject the pending destructive tools. */
+    public void confirmPending(final boolean approve) {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (pendingCalls == null) return;
+                if (approve) approvePending(); else rejectPending();
+            }
+        });
+    }
+
+    /** Start a fresh conversation (also used by the settings page). */
+    public void clearHistory() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                resetConversation();
+                if (messages != null) messages.removeAllViews();
+                streamingView = null;
+            }
+        });
+    }
+
+    private void resetConversation() {
+        if (voiceMode) stopVoice();
+        history.clear();
+        pendingCalls = null;
+        pendingImageBase64 = null;
+        hideConfirm();
+        sending = false;
+        sessionId = UUID.randomUUID().toString();
+        saveHistory();
+    }
+
+    private void registerReceiver() {
+        if (receiverRegistered) return;
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(ImeVoiceBridge.ACTION_RESULT);
+        filter.addAction(ImeVoiceBridge.ACTION_ERROR);
+        context.registerReceiver(imeReceiver, filter);
+        receiverRegistered = true;
+    }
+
+    private void unregisterReceiver() {
+        if (!receiverRegistered) return;
+        try { context.unregisterReceiver(imeReceiver); } catch (Throwable ignored) { }
+        receiverRegistered = false;
+    }
+
+    // ---------------- view ----------------
+
+    private View buildView() {
+        LinearLayout rootLayout = new LinearLayout(context);
+        rootLayout.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(COLOR_BG);
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(dp(1), 0x26FFFFFF);
+        rootLayout.setBackground(bg);
+        rootLayout.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        // Slim icon row: no title, no model name.
+        LinearLayout top = new LinearLayout(context);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        top.addView(iconButton("＋", new View.OnClickListener() {
+            @Override public void onClick(View v) { clearHistory(); }
+        }));
+        top.addView(iconButton("⚙", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                try {
+                    Intent i = new Intent(context, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    i.putExtra("settings", true);
+                    context.startActivity(i);
+                } catch (Throwable ignored) { }
+            }
+        }));
+        top.addView(iconButton("—", new View.OnClickListener() {
+            @Override public void onClick(View v) { hide(); }
+        }));
+        rootLayout.addView(top);
+
+        // Chat + scroll buttons. Dragging inside the panel moves the panel,
+        // so page scrolling is done with explicit buttons.
+        LinearLayout content = new LinearLayout(context);
+        content.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        contentLp.topMargin = dp(2);
+
+        scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
+        messages = new LinearLayout(context);
+        messages.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(messages);
+        content.addView(scroll, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        LinearLayout scrollCol = new LinearLayout(context);
+        scrollCol.setOrientation(LinearLayout.VERTICAL);
+        scrollCol.setGravity(Gravity.CENTER_VERTICAL);
+        scrollCol.setPadding(dp(4), 0, 0, 0);
+        Button up = scrollButton("▲", -1);
+        Button down = scrollButton("▼", 1);
+        scrollCol.addView(up);
+        scrollCol.addView(down);
+        content.addView(scrollCol, new LinearLayout.LayoutParams(
+                dp(30), ViewGroup.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(content, contentLp);
+
+        // Confirmation bar for destructive tools.
+        confirmBar = new LinearLayout(context);
+        confirmBar.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable cb = new GradientDrawable();
+        cb.setColor(COLOR_DANGER_BG);
+        cb.setCornerRadius(dp(12));
+        cb.setStroke(dp(1), COLOR_DANGER);
+        confirmBar.setBackground(cb);
+        confirmBar.setPadding(dp(9), dp(5), dp(9), dp(5));
+        confirmBar.setVisibility(View.GONE);
+        confirmText = new TextView(context);
+        confirmText.setTextColor(0xFFFFD7D3);
+        confirmText.setTextSize(11);
+        confirmBar.addView(confirmText);
+        LinearLayout confirmRow = new LinearLayout(context);
+        confirmRow.setGravity(Gravity.END);
+        Button cancel = textButton("取消", COLOR_CARD, COLOR_TEXT, new View.OnClickListener() {
+            @Override public void onClick(View v) { rejectPending(); }
+        });
+        Button ok = textButton("确认执行", COLOR_DANGER, Color.WHITE, new View.OnClickListener() {
+            @Override public void onClick(View v) { approvePending(); }
+        });
+        confirmRow.addView(cancel);
+        confirmRow.addView(ok);
+        confirmBar.addView(confirmRow);
+        rootLayout.addView(confirmBar);
+
+        LinearLayout inputRow = new LinearLayout(context);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        input = new EditText(context);
+        input.setHint("点 🎤 说话");
+        input.setHintTextColor(0xFF808080);
+        input.setTextColor(COLOR_TEXT);
+        input.setTextSize(13);
+        input.setSingleLine(true);
+        input.setMaxLines(1);
+        input.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        input.setFocusable(false);
+        input.setClickable(false);
+        input.setCursorVisible(false);
+        input.setInputType(InputType.TYPE_NULL);
+        GradientDrawable inputBg = new GradientDrawable();
+        inputBg.setColor(COLOR_CARD);
+        inputBg.setCornerRadius(dp(10));
+        input.setBackground(inputBg);
+        input.setPadding(dp(10), 0, dp(10), 0);
+        input.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                0, dp(38), 1f);
+        inputLp.rightMargin = dp(4);
+        inputRow.addView(input, inputLp);
+
+        micButton = textButton("🎤", COLOR_CARD, COLOR_TEXT, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (voiceMode) stopVoice(); else startVoice();
+            }
+        });
+        micButton.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(56), dp(38)));
+        inputRow.addView(micButton);
+        rootLayout.addView(inputRow);
+        return rootLayout;
+    }
+
+    private Button iconButton(String text, View.OnClickListener l) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(14);
+        b.setTextColor(COLOR_TEXT2);
+        b.setBackground(null);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(7), 0, dp(7), 0);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private Button scrollButton(String text, final int dir) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTextColor(COLOR_TEXT2);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(COLOR_CARD_SOFT);
+        bg.setCornerRadius(dp(9));
+        b.setBackground(bg);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(0, 0, 0, 0);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { scrollPage(dir); }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(34));
+        lp.topMargin = dp(3);
+        lp.bottomMargin = dp(3);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button textButton(String text, int bgColor, int textColor,
+                              View.OnClickListener l) {
+        Button b = new Button(context);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(12);
+        b.setTextColor(textColor);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setMinWidth(dp(44));
+        b.setMinimumWidth(dp(44));
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setIncludeFontPadding(false);
+        b.setGravity(Gravity.CENTER);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void scrollPage(int dir) {
+        if (scroll == null) return;
+        int page = Math.max(dp(60), scroll.getHeight() - dp(36));
+        scroll.smoothScrollBy(0, dir * page);
+    }
+
+    private boolean isAtBottom() {
+        if (scroll == null) return true;
+        View child = scroll.getChildAt(0);
+        if (child == null) return true;
+        return scroll.getScrollY() + scroll.getHeight()
+                >= child.getHeight() - dp(24);
+    }
+
+    // ---------------- voice ----------------
+
+    private void startVoice() {
+        if (input == null) return;
+        TtsEngine.get(context).stop();
+        handler.removeCallbacks(autoSend);
+        voiceMode = true;
+        input.setText("");
+        input.setHint("正在听…");
+        sendVoice(ImeVoiceBridge.ACTION_START, true);
+        micButton.setText("■");
+        Log.i(TAG, "voice start (overlay)");
+    }
+
+    private void stopVoice() {
+        if (!voiceMode) return;
+        voiceMode = false;
+        handler.removeCallbacks(autoSend);
+        sendVoice(ImeVoiceBridge.ACTION_STOP, false);
+        if (micButton != null) micButton.setText("🎤");
+        if (input != null) input.setHint("点 🎤 说话");
+    }
+
+    private void sendVoice(String action, boolean overlay) {
+        try {
+            Intent i = new Intent(action);
+            i.setPackage(IME_PACKAGE);
+            i.putExtra(ImeVoiceBridge.EXTRA_OVERLAY, overlay);
+            context.sendBroadcast(i);
+        } catch (Throwable t) {
+            Log.e(TAG, "voice broadcast failed", t);
+        }
+    }
+
+    // ---------------- chat + tools ----------------
+
+    private void send() {
+        if (input == null) return;
+        String text = input.getText().toString().trim();
+        if (text.isEmpty() || sending) return;
+        handler.removeCallbacks(autoSend);
+        if (voiceMode) stopVoice();
+        TtsEngine.get(context).stop();
+        input.setText("");
+        Log.i(TAG, "send text=" + text);
+
+        String key = SettingsStore.apiKey(context);
+        if (key.isEmpty()) {
+            onError("请先在设置里填入 OpenCode Go API Key");
+            return;
+        }
+        addMessage("user", text);
+        scrollToBottom();
+        history.add(new OpenCodeClient.Message("user", text));
+        saveHistory();
+        runTurn(0);
+    }
+
+    private void runTurn(final int round) {
+        if (round > MAX_ROUNDS) {
+            sending = false;
+            onError("工具调用次数过多，已停止");
+            return;
+        }
+        String key = SettingsStore.apiKey(context);
+        if (key.isEmpty()) {
+            sending = false;
+            onError("请先在设置里填入 API Key");
+            return;
+        }
+        final String model = SettingsStore.model(context);
+        sending = true;
+        streamingText = new StringBuilder();
+        streamingView = addMessage("assistant", "…");
+
+        List<OpenCodeClient.Message> req = new ArrayList<OpenCodeClient.Message>();
+        req.add(new OpenCodeClient.Message("system", SettingsStore.systemPrompt(context)));
+        req.add(new OpenCodeClient.Message("system", TOOLS_PROMPT));
+        req.add(new OpenCodeClient.Message("system", VOICE_PROMPT));
+        req.addAll(trimHistory());
+
+        // Attach the pending read_screen image to this request only. It is not
+        // in history and never persisted; cleared once the answer arrives.
+        if (pendingImageBase64 != null) {
+            try {
+                JSONArray parts = new JSONArray();
+                JSONObject text = new JSONObject();
+                text.put("type", "text");
+                text.put("text", "这是当前屏幕截图（临时图像，已从磁盘删除）。"
+                        + "请阅读屏幕内容并回答用户的问题。");
+                parts.put(text);
+                JSONObject url = new JSONObject();
+                url.put("url", "data:image/jpeg;base64," + pendingImageBase64);
+                JSONObject image = new JSONObject();
+                image.put("type", "image_url");
+                image.put("image_url", url);
+                parts.put(image);
+                req.add(new OpenCodeClient.Message("user", parts));
+            } catch (Throwable t) {
+                Log.e(TAG, "attach image failed", t);
+            }
+        }
+
+        OpenCodeClient.stream(key, model, req, sessionId,
+                AgentTools.definitions(), new OpenCodeClient.Callback() {
+                    @Override public void onDelta(final String piece) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (streamingView == null) return;
+                                streamingText.append(piece);
+                                streamingView.setText(streamingText.toString());
+                                if (isAtBottom()) scrollToBottom();
+                            }
+                        });
+                    }
+
+                    @Override public void onDone(final String full,
+                                                 final List<OpenCodeClient.ToolCall> calls,
+                                                 final Throwable error) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (error != null) {
+                                    sending = false;
+                                    pendingImageBase64 = null;
+                                    if (streamingView != null) streamingView.setText("");
+                                    onError("请求失败: " + error.getMessage());
+                                    return;
+                                }
+                                if (calls != null && !calls.isEmpty()) {
+                                    onToolCalls(full, calls, round);
+                                } else {
+                                    onAnswer(full);
+                                }
+                            }
+                        });
+                    }
+                });
+    }
+
+    private void onToolCalls(String full, List<OpenCodeClient.ToolCall> calls, int round) {
+        String text = full == null ? "" : full.trim();
+        String tcJson = serializeCalls(calls);
+        history.add(new OpenCodeClient.Message("assistant", text, tcJson, null));
+        saveHistory();
+        if (streamingView != null) {
+            if (text.isEmpty()) {
+                streamingView.setText("🔧 准备执行操作…");
+            } else {
+                streamingView.setText(text);
+            }
+        }
+        Log.i(TAG, "tool calls=" + tcJson);
+        pendingCalls = calls;
+        pendingRound = round;
+        boolean destructive = false;
+        for (OpenCodeClient.ToolCall c : calls) {
+            if (AgentTools.isDestructive(c.name)) { destructive = true; break; }
+        }
+        if (destructive) {
+            showConfirm(calls);
+        } else {
+            executeCalls(calls, round);
+        }
+    }
+
+    private void onAnswer(String full) {
+        // The screenshot has been read; drop the in-memory copy for privacy.
+        pendingImageBase64 = null;
+        String answer = full == null ? "" : full.trim();
+        if (answer.isEmpty()) answer = "(空回复)";
+        if (streamingView != null) streamingView.setText(answer);
+        history.add(new OpenCodeClient.Message("assistant", answer));
+        saveHistory();
+        sending = false;
+        if (isAtBottom()) scrollToBottom();
+        if (SettingsStore.ttsEnabled(context)) {
+            String speakable = speakable(answer);
+            if (!speakable.isEmpty()) {
+                TtsEngine.get(context).speak(speakable, SettingsStore.ttsRate(context));
+            }
+        }
+    }
+
+    private void showConfirm(List<OpenCodeClient.ToolCall> calls) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("需要确认：\n");
+        for (OpenCodeClient.ToolCall c : calls) {
+            if (!AgentTools.isDestructive(c.name)) continue;
+            sb.append("• ").append(AgentTools.describe(c.name, parseArgs(c.args()))).append('\n');
+        }
+        confirmText.setText(sb.toString().trim());
+        confirmBar.setVisibility(View.VISIBLE);
+        scrollToBottom();
+    }
+
+    private void hideConfirm() {
+        if (confirmBar != null) confirmBar.setVisibility(View.GONE);
+    }
+
+    private void approvePending() {
+        List<OpenCodeClient.ToolCall> calls = pendingCalls;
+        int round = pendingRound;
+        pendingCalls = null;
+        hideConfirm();
+        if (calls != null) executeCalls(calls, round);
+    }
+
+    private void rejectPending() {
+        List<OpenCodeClient.ToolCall> calls = pendingCalls;
+        int round = pendingRound;
+        pendingCalls = null;
+        hideConfirm();
+        if (calls == null) return;
+        for (OpenCodeClient.ToolCall c : calls) {
+            history.add(new OpenCodeClient.Message("tool",
+                    "用户拒绝执行该操作。", null, c.id));
+        }
+        saveHistory();
+        runTurn(round + 1);
+    }
+
+    private void executeCalls(final List<OpenCodeClient.ToolCall> calls, final int round) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                for (final OpenCodeClient.ToolCall c : calls) {
+                    JSONObject args = parseArgs(c.args());
+                    final String result = AgentTools.execute(context, c.name, args);
+                    Log.i(TAG, "tool " + c.name + " -> " + result);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            history.add(new OpenCodeClient.Message("tool",
+                                    result, null, c.id));
+                            addMessage("assistant", "🔧 " + c.name + ":\n" + shortResult(result));
+                            saveHistory();
+                            String img = AgentTools.consumePendingImage();
+                            if (img != null) pendingImageBase64 = img;
+                        }
+                    });
+                }
+                handler.post(new Runnable() {
+                    @Override public void run() { runTurn(round + 1); }
+                });
+            }
+        }, "VrAgentTools").start();
+    }
+
+    private List<OpenCodeClient.Message> trimHistory() {
+        int start = Math.max(0, history.size() - MAX_CONTEXT);
+        while (start < history.size()) {
+            OpenCodeClient.Message m = history.get(start);
+            if ("tool".equals(m.role)
+                    || ("assistant".equals(m.role) && m.toolCallsJson != null)) {
+                start++;
+                continue;
+            }
+            break;
+        }
+        return new ArrayList<OpenCodeClient.Message>(history.subList(start, history.size()));
+    }
+
+    private static String serializeCalls(List<OpenCodeClient.ToolCall> calls) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (OpenCodeClient.ToolCall c : calls) {
+                JSONObject fn = new JSONObject();
+                fn.put("name", c.name);
+                fn.put("arguments", c.args());
+                JSONObject o = new JSONObject();
+                o.put("id", c.id);
+                o.put("type", "function");
+                o.put("function", fn);
+                arr.put(o);
+            }
+            return arr.toString();
+        } catch (Throwable t) {
+            return "[]";
+        }
+    }
+
+    private static JSONObject parseArgs(String s) {
+        try {
+            if (s == null || s.trim().isEmpty()) return new JSONObject();
+            return new JSONObject(s);
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
+    private static String shortResult(String r) {
+        if (r == null) return "";
+        String s = r.trim();
+        if (s.length() > 300) s = s.substring(0, 300) + "…";
+        return s;
+    }
+
+    // ---------------- persistence ----------------
+
+    private SharedPreferences prefs() {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private void saveHistory() {
+        try {
+            JSONArray a = new JSONArray();
+            for (OpenCodeClient.Message m : history) a.put(m.toJson());
+            prefs().edit()
+                    .putString(KEY_HISTORY, a.toString())
+                    .putString(KEY_SESSION, sessionId)
+                    .apply();
+        } catch (Throwable t) {
+            Log.e(TAG, "save history failed", t);
+        }
+    }
+
+    private void loadHistory() {
+        try {
+            String sid = prefs().getString(KEY_SESSION, null);
+            if (sid != null && !sid.isEmpty()) sessionId = sid;
+            String json = prefs().getString(KEY_HISTORY, null);
+            if (json == null || json.isEmpty()) return;
+            JSONArray a = new JSONArray(json);
+            for (int i = 0; i < a.length(); i++) {
+                history.add(OpenCodeClient.Message.fromJson(a.getJSONObject(i)));
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "load history failed", t);
+        }
+    }
+
+    private void renderRecentHistory() {
+        if (messages == null || history.isEmpty()) return;
+        int start = Math.max(0, history.size() - 6);
+        for (int i = start; i < history.size(); i++) {
+            OpenCodeClient.Message m = history.get(i);
+            if ("user".equals(m.role) || "assistant".equals(m.role)) {
+                if (m.content == null || m.content.trim().isEmpty()) continue;
+                addMessage(m.role, m.content);
+            }
+        }
+        scrollToBottom();
+    }
+
+    // ---------------- misc UI ----------------
+
+    private void onError(String message) {
+        addMessage("assistant", "⚠️ " + message);
+    }
+
+    private TextView addMessage(String role, String text) {
+        TextView tv = new TextView(context);
+        tv.setText(text);
+        tv.setTextSize(13);
+        tv.setTextColor(role.equals("user") ? Color.WHITE : COLOR_TEXT);
+        tv.setPadding(dp(10), dp(6), dp(10), dp(6));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        bg.setColor(role.equals("user") ? COLOR_ACCENT : COLOR_CARD);
+        tv.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        lp.gravity = role.equals("user") ? Gravity.END : Gravity.START;
+        lp.leftMargin = role.equals("user") ? dp(40) : 0;
+        lp.rightMargin = role.equals("user") ? 0 : dp(40);
+        messages.addView(tv, lp);
+        if (isAtBottom()) scrollToBottom();
+        return tv;
+    }
+
+    private void scrollToBottom() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (scroll != null) scroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
+
+    /** Strip markdown/code so the TTS does not read punctuation. */
+    private static String speakable(String text) {
+        String s = text;
+        s = s.replaceAll("(?s)```.*?```", " 代码块 ");
+        s = s.replaceAll("`([^`]*)`", "$1");
+        s = s.replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1");
+        s = s.replaceAll("[#>*_~|-]", " ");
+        s = s.replaceAll("\\s+", " ").trim();
+        if (s.length() > 600) s = s.substring(0, 600);
+        return s;
+    }
+
+    private int dp(int v) {
+        return Math.round(v * context.getResources().getDisplayMetrics().density);
+    }
+}
