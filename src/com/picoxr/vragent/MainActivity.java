@@ -1,7 +1,9 @@
 package com.picoxr.vragent;
 
 import android.app.Activity;
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -50,12 +52,19 @@ public class MainActivity extends Activity {
     private TextView ttsInfo;
     private Spinner modelSpinner;
     private Spinner thinkingSpinner;
+    private CheckBox wakeBox;
+    private EditText wakeField;
+    private TextView wakeStatus;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(COLOR_BG);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(COLOR_BG);
@@ -226,6 +235,52 @@ public class MainActivity extends Activity {
                 }));
         root.addView(voice);
 
+        // ---- Wake word ----
+        LinearLayout wake = card();
+        wake.addView(section("唤醒词"));
+        wakeBox = new CheckBox(this);
+        wakeBox.setText("启用自定义唤醒词（常驻监听）");
+        wakeBox.setTextColor(COLOR_TEXT);
+        wakeBox.setTextSize(14);
+        wakeBox.setChecked(SettingsStore.wakeEnabled(this));
+        wake.addView(wakeBox);
+
+        wake.addView(label("唤醒词（中文，例如：你好御坂）"));
+        wakeField = field("你好御坂");
+        wakeField.setText(SettingsStore.wakeWord(this));
+        wakeField.setSingleLine(true);
+        wakeField.setInputType(InputType.TYPE_CLASS_TEXT);
+        wake.addView(wakeField);
+
+        wakeStatus = new TextView(this);
+        wakeStatus.setTextColor(COLOR_TEXT2);
+        wakeStatus.setTextSize(12);
+        wakeStatus.setPadding(0, dp(6), 0, dp(4));
+        wake.addView(wakeStatus);
+
+        LinearLayout wakeRow = new LinearLayout(this);
+        wakeRow.setOrientation(LinearLayout.HORIZONTAL);
+        wakeRow.setPadding(0, dp(8), 0, 0);
+        wakeRow.addView(button("应用唤醒词", COLOR_ACCENT, Color.WHITE,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { applyWake(true); }
+                }), weight());
+        wakeRow.addView(button("麦克风权限", COLOR_FIELD, COLOR_TEXT,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (hasMic()) {
+                            Toast.makeText(MainActivity.this, "麦克风已授权",
+                                    Toast.LENGTH_SHORT).show();
+                        } else {
+                            requestMic();
+                        }
+                    }
+                }), weight());
+        wake.addView(wakeRow);
+        wake.addView(label("唤醒后自动打开面板并开始语音输入。常驻监听会增加耗电；"
+                + "仅支持中文/拼音，英文按字母识别。"));
+        root.addView(wake);
+
         // ---- Agent ----
         LinearLayout agent = card();
         agent.addView(section("助手"));
@@ -241,10 +296,6 @@ public class MainActivity extends Activity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setPadding(0, dp(10), 0, 0);
-        row1.addView(button("保存", COLOR_FIELD, COLOR_TEXT,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) { save(); }
-                }), weight());
         row1.addView(button("打开面板", COLOR_ACCENT, Color.WHITE,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
@@ -252,7 +303,9 @@ public class MainActivity extends Activity {
                         startService(AgentService.ACTION_SHOW);
                         status.setText("面板已打开");
                     }
-                }), weight());
+                }), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
         agent.addView(row1);
 
         LinearLayout row2 = new LinearLayout(this);
@@ -303,7 +356,27 @@ public class MainActivity extends Activity {
         root.addView(debug);
 
         scroll.addView(root);
-        setContentView(scroll);
+        page.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x22FFFFFF);
+        page.addView(divider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+
+        LinearLayout saveBar = new LinearLayout(this);
+        saveBar.setOrientation(LinearLayout.HORIZONTAL);
+        saveBar.setPadding(dp(20), dp(8), dp(20), dp(12));
+        saveBar.setBackgroundColor(COLOR_BG);
+        saveBar.addView(button("保存全部设置", COLOR_ACCENT, Color.WHITE,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { save(); }
+                }), new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT));
+        page.addView(saveBar);
+
+        setContentView(page);
 
         refreshStatus();
         // The system TTS engine initialises asynchronously; refresh once ready.
@@ -351,8 +424,58 @@ public class MainActivity extends Activity {
         SettingsStore.setModel(this, model);
         SettingsStore.setSystemPrompt(this, promptField.getText().toString().trim());
         SettingsStore.setTtsEnabled(this, ttsBox.isChecked());
-        refreshStatus();
+        applyWake(false);
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+    }
+
+    private boolean hasMic() {
+        return checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestMic() {
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1001);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != 1001) return;
+        if (grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            applyWake(false);
+            Toast.makeText(this, "麦克风已授权", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "没有麦克风权限，唤醒词无法使用",
+                    Toast.LENGTH_LONG).show();
+            refreshStatus();
+        }
+    }
+
+    /**
+     * Validate and persist the wake-word settings, then ask the service to
+     * rebuild the listener. Also used by save().
+     */
+    private void applyWake(boolean interactive) {
+        String word = wakeField.getText().toString().trim();
+        if (word.isEmpty()) word = SettingsStore.DEFAULT_WAKE_WORD;
+        wakeField.setText(word);
+        boolean on = wakeBox.isChecked();
+        if (on) {
+            String error = WakeWordEngine.validateWord(this, word);
+            if (error != null) {
+                wakeBox.setChecked(false);
+                on = false;
+                if (wakeStatus != null) wakeStatus.setText("唤醒词无效：" + error);
+                Toast.makeText(this, "唤醒词无效：" + error, Toast.LENGTH_LONG).show();
+            }
+        }
+        SettingsStore.setWakeWord(this, word);
+        SettingsStore.setWakeEnabled(this, on);
+        if (on && !hasMic() && interactive) requestMic();
+        startService(AgentService.ACTION_WAKE_RELOAD);
+        refreshStatus();
     }
 
     private void openAgent(boolean finishSettings) {
@@ -380,6 +503,11 @@ public class MainActivity extends Activity {
         if (ttsInfo != null) {
             ttsInfo.setText("引擎：" + (system
                     ? "讯飞语音引擎（系统）" : "sherpa-onnx 离线兜底"));
+        }
+        if (wakeStatus != null) {
+            String state = WakeWordEngine.get(this).status();
+            wakeStatus.setText("状态：" + state
+                    + (hasMic() ? "" : "  ·  未授权麦克风"));
         }
     }
 

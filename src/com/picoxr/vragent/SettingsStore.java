@@ -13,8 +13,11 @@ public final class SettingsStore {
     private static final String KEY_TTS_RATE = "tts_rate";
     private static final String KEY_SYSTEM = "system_prompt";
     private static final String KEY_THINKING = "thinking";
+    private static final String KEY_WAKE_ENABLED = "wake_enabled";
+    private static final String KEY_WAKE_WORD = "wake_word";
 
     public static final String DEFAULT_MODEL = "deepseek-v4.1-flash";
+    public static final String DEFAULT_WAKE_WORD = "你好御坂";
 
     /** Thinking / reasoning effort values accepted by OpenCode Go. */
     public static final String DEFAULT_THINKING = "default";
@@ -108,6 +111,25 @@ public final class SettingsStore {
         if (rate < 0.5f) rate = 0.5f;
         if (rate > 2.0f) rate = 2.0f;
         prefs(c).edit().putFloat(KEY_TTS_RATE, rate).apply();
+    }
+
+    public static boolean wakeEnabled(Context c) {
+        return prefs(c).getBoolean(KEY_WAKE_ENABLED, false);
+    }
+
+    public static void setWakeEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_WAKE_ENABLED, on).apply();
+    }
+
+    public static String wakeWord(Context c) {
+        String w = prefs(c).getString(KEY_WAKE_WORD, DEFAULT_WAKE_WORD);
+        return (w == null || w.trim().isEmpty()) ? DEFAULT_WAKE_WORD : w.trim();
+    }
+
+    public static void setWakeWord(Context c, String word) {
+        String w = word == null ? "" : word.trim();
+        prefs(c).edit().putString(KEY_WAKE_WORD,
+                w.isEmpty() ? DEFAULT_WAKE_WORD : w).apply();
     }
 
     public static String systemPrompt(Context c) {

@@ -118,6 +118,8 @@ public final class AgentOverlay {
     private View root;
     private LinearLayout messages;
     private ScrollView scroll;
+    /** Follow new output unless the user scrolled up with ▲. */
+    private boolean autoScroll = true;
     private EditText input;
     private Button micButton;
     private LinearLayout confirmBar;
@@ -211,6 +213,7 @@ public final class AgentOverlay {
                 pendingVoiceSend = false;
                 onError("识别失败 (" + code + ")，请重试");
                 stopVoice();
+                WakeWordEngine.get(context).setPaused(false);
             }
         }
     };
@@ -252,6 +255,7 @@ public final class AgentOverlay {
         try {
             wm.addView(root, lp);
             registerReceiver();
+            WakeWordEngine.get(context).setPanelActive(true);
         } catch (Throwable t) {
             Log.e(TAG, "add overlay failed", t);
             Toast.makeText(context, "悬浮窗创建失败: " + t, Toast.LENGTH_LONG).show();
@@ -272,7 +276,7 @@ public final class AgentOverlay {
             pendingCalls = null;
             sending = false;
         }
-        stopCurrentTurn(false);
+        stopCurrentTurn(false, true);
         pendingImageBase64 = null;
         handler.removeCallbacks(autoSend);
         handler.removeCallbacks(finalSend);
@@ -281,6 +285,7 @@ public final class AgentOverlay {
         stopVoice();
         TtsEngine.get(context).stop();
         unregisterReceiver();
+        WakeWordEngine.get(context).setPanelActive(false);
         if (root != null && root.getParent() != null) {
             try { wm.removeView(root); } catch (Throwable ignored) { }
         }
@@ -305,12 +310,24 @@ public final class AgentOverlay {
         handler.post(new Runnable() {
             @Override public void run() {
                 if (sending) {
-                    stopCurrentTurn(true);
+                    stopCurrentTurn(true, true);
                 } else if (voiceMode) {
                     stopVoice();
+                    WakeWordEngine.get(context).setPaused(false);
                 } else {
                     startVoice();
                 }
+            }
+        });
+    }
+
+    /** Wake word / automation: start listening in the already-open panel. */
+    public void startVoiceInput() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (input == null || sending || voiceMode) return;
+                Log.i(TAG, "start voice input (wake)");
+                startVoice();
             }
         });
     }
@@ -330,6 +347,7 @@ public final class AgentOverlay {
         handler.post(new Runnable() {
             @Override public void run() {
                 resetConversation();
+                WakeWordEngine.get(context).setPaused(false);
                 if (messages != null) messages.removeAllViews();
                 streamingView = null;
             }
@@ -338,11 +356,12 @@ public final class AgentOverlay {
 
     private void resetConversation() {
         if (voiceMode) stopVoice();
-        stopCurrentTurn(false);
+        stopCurrentTurn(false, false);
         handler.removeCallbacks(autoSend);
         handler.removeCallbacks(finalSend);
         handler.removeCallbacks(voiceSendFallback);
         pendingVoiceSend = false;
+        autoScroll = true;
         history.clear();
         pendingCalls = null;
         pendingImageBase64 = null;
@@ -414,6 +433,12 @@ public final class AgentOverlay {
         scroll.setFillViewport(true);
         messages = new LinearLayout(context);
         messages.setOrientation(LinearLayout.VERTICAL);
+        messages.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                                 int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                if (autoScroll) scrollToBottom();
+            }
+        });
         scroll.addView(messages);
         content.addView(scroll, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -560,22 +585,21 @@ public final class AgentOverlay {
 
     private void scrollPage(int dir) {
         if (scroll == null) return;
-        int page = Math.max(dp(60), scroll.getHeight() - dp(36));
-        scroll.smoothScrollBy(0, dir * page);
-    }
-
-    private boolean isAtBottom() {
-        if (scroll == null) return true;
-        View child = scroll.getChildAt(0);
-        if (child == null) return true;
-        return scroll.getScrollY() + scroll.getHeight()
-                >= child.getHeight() - dp(24);
+        if (dir < 0) {
+            autoScroll = false;
+            int page = Math.max(dp(60), scroll.getHeight() - dp(36));
+            scroll.smoothScrollBy(0, -page);
+        } else {
+            autoScroll = true;
+            scrollToBottom();
+        }
     }
 
     // ---------------- voice ----------------
 
     private void startVoice() {
         if (input == null) return;
+        WakeWordEngine.get(context).setPaused(true);
         TtsEngine.get(context).stop();
         handler.removeCallbacks(autoSend);
         handler.removeCallbacks(finalSend);
@@ -620,7 +644,7 @@ public final class AgentOverlay {
      * Stop the current task: abort the HTTP stream, close any open tool
      * batch with cancel results, and stop TTS. Safe to call when idle.
      */
-    private void stopCurrentTurn(boolean notifyUser) {
+    private void stopCurrentTurn(boolean notifyUser, boolean resumeWake) {
         boolean active = sending || pendingCalls != null || currentCancel != null;
         turnGeneration++;
         OpenCodeClient.Cancel c = currentCancel;
@@ -649,9 +673,10 @@ public final class AgentOverlay {
             streamingText = null;
         }
         updateMicButton();
+        if (resumeWake) WakeWordEngine.get(context).setPaused(false);
         if (active) {
             saveHistory();
-            if (notifyUser && isAtBottom()) scrollToBottom();
+            if (notifyUser && autoScroll) scrollToBottom();
             Log.i(TAG, "turn stopped by user");
         }
     }
@@ -659,7 +684,7 @@ public final class AgentOverlay {
     /** Mic button while sending: stop the task instead of starting voice. */
     private void onMicClicked() {
         if (sending) {
-            stopCurrentTurn(true);
+            stopCurrentTurn(true, true);
         } else if (voiceMode) {
             finishVoiceAndSend();
         } else {
@@ -677,6 +702,7 @@ public final class AgentOverlay {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) {
             stopVoice();
+            WakeWordEngine.get(context).setPaused(false);
             return;
         }
         pendingVoiceSend = true;
@@ -703,6 +729,7 @@ public final class AgentOverlay {
         if (input == null) return;
         String text = input.getText().toString().trim();
         if (text.isEmpty() || sending) return;
+        WakeWordEngine.get(context).setPaused(true);
         handler.removeCallbacks(autoSend);
         handler.removeCallbacks(finalSend);
         handler.removeCallbacks(voiceSendFallback);
@@ -710,11 +737,13 @@ public final class AgentOverlay {
         if (voiceMode) stopVoice();
         TtsEngine.get(context).stop();
         input.setText("");
+        autoScroll = true;
         Log.i(TAG, "send text=" + text);
 
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
             onError("请先在设置里填入 OpenCode Go API Key");
+            WakeWordEngine.get(context).setPaused(false);
             return;
         }
         addMessage("user", text);
@@ -728,12 +757,14 @@ public final class AgentOverlay {
         if (round > MAX_ROUNDS) {
             setSending(false);
             onError("工具调用次数过多，已停止");
+            WakeWordEngine.get(context).setPaused(false);
             return;
         }
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
             setSending(false);
             onError("请先在设置里填入 API Key");
+            WakeWordEngine.get(context).setPaused(false);
             return;
         }
         final String model = SettingsStore.model(context);
@@ -784,7 +815,7 @@ public final class AgentOverlay {
                                 if (gen != turnGeneration || streamingView == null) return;
                                 streamingText.append(piece);
                                 streamingView.setText(streamingText.toString());
-                                if (isAtBottom()) scrollToBottom();
+                                if (autoScroll) scrollToBottom();
                             }
                         });
                     }
@@ -801,6 +832,7 @@ public final class AgentOverlay {
                                     pendingImageBase64 = null;
                                     if (streamingView != null) streamingView.setText("");
                                     onError("请求失败: " + error.getMessage());
+                                    WakeWordEngine.get(context).setPaused(false);
                                     return;
                                 }
                                 if (calls != null && !calls.isEmpty()) {
@@ -854,7 +886,8 @@ public final class AgentOverlay {
         currentCancel = null;
         awaitingCalls.clear();
         setSending(false);
-        if (isAtBottom()) scrollToBottom();
+        WakeWordEngine.get(context).setPaused(false);
+        if (autoScroll) scrollToBottom();
         if (SettingsStore.ttsEnabled(context)) {
             String speakable = speakable(answer);
             if (!speakable.isEmpty()) {
@@ -1058,7 +1091,7 @@ public final class AgentOverlay {
         lp.leftMargin = role.equals("user") ? dp(40) : 0;
         lp.rightMargin = role.equals("user") ? 0 : dp(40);
         messages.addView(tv, lp);
-        if (isAtBottom()) scrollToBottom();
+        if (autoScroll) scrollToBottom();
         return tv;
     }
 

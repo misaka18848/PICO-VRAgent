@@ -6,6 +6,8 @@ PICO 4 上的 2D 悬浮 Agent：
 - 语音输入复用系统讯飞输入法（LSPosed hook，程序化开始/停止，**不弹键盘**）；
 - 语音结果通过广播直接送到悬浮窗（不依赖 InputConnection）；
 - 语音停顿后先等 IME 的最终整句结果再发送；任务执行期间 🎤 变为 ⏹，可随时中止；
+- 离线自定义唤醒词（sherpa-onnx KWS，默认“你好御坂”，面板打开时才监听）；
+- 回复流式显示并自动跟随到底部；▲ 暂停跟随，▼ 回到最新；
 - TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底；
 - 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
 - 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
@@ -34,6 +36,22 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 - 悬浮窗自身不支持键盘输入（这是用户明确要求的取舍）；2D 应用里的输入框
   仍可通过 `ime_text` / `app_type` 输入中文。
 
+## 唤醒词
+
+默认唤醒词是 **“你好御坂”**，可在 ⚙ 设置页的“唤醒词”卡片里改成任意中文短语
+（2–6 个字最稳），改完点底部固定的「保存全部设置」，或点卡片里的「应用唤醒词」。
+
+- 引擎：sherpa-onnx zipformer KWS（WenetSpeech 3.3M，int8，约 5 MB，随 APK
+  内置，Apache-2.0）；完全离线；
+- 运行时用 Android ICU `Han-Latin` 把唤醒词转成拼音，再按声母/韵母写入 sherpa
+  的 `keywords.txt`，所以改唤醒词不需要重新打包；
+- 只在**唤醒词已启用 + 悬浮窗面板打开 + 屏幕亮着 + 当前没有语音识别/任务/TTS**
+  时监听；关闭面板、熄屏/睡眠会立即释放麦克风；
+- 静音时不跑模型（RMS 能量门限 + 300 ms 预录），空闲 CPU 约 0.6%；检测到说话
+  才短暂推理；
+- 唤醒后直接开始语音输入（等同于点 🎤；面板没打开时不会监听）；
+- 仅支持中文/拼音，英文按字母 token 处理。
+
 ## 当前状态
 
 | 模块 | 状态 |
@@ -42,6 +60,9 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | 讯飞语音（不弹键盘、直接进悬浮窗） | ✅ |
 | 语音整句收尾（停顿后等待最终结果） | ✅ |
 | 任务中止（发送后 🎤 → ⏹） | ✅ |
+| 离线自定义唤醒词（默认“你好御坂”） | ✅ |
+| 唤醒词门控（面板打开/亮屏才监听，静音不推理） | ✅ |
+| 流式输出自动滚动跟随 | ✅ |
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
 | OpenCode Go 流式对话 + 工具调用 | ✅ |
@@ -131,6 +152,11 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 - 语音：点 🎤 → 说话 → 识别文本实时显示 → 停顿/结束自动发送；
   发送后按钮变成 ⏹，任务执行期间随时点它可中止当前请求/工具批次；
   再点 ⏹ 后按钮恢复 🎤。
+- 唤醒词：面板打开时直接说“你好御坂”即可开始语音输入；关闭面板或熄屏后
+  自动停止监听，重新打开面板/亮屏后恢复。
+- 回复流式输出时自动跟随到底部；按 ▲ 可暂停跟随回看历史，按 ▼ 回到最新。
+- 设置页底部有固定的「保存全部设置」按钮，滚动到哪里都能直接保存；
+  唤醒词卡片里的「应用唤醒词」只立即应用唤醒词。
 - 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
   漏字或断句错误，请结合上下文推断真实意图。
 - 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 滑杆。
@@ -260,7 +286,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.1.1`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.2.1`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 

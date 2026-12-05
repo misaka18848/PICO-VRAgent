@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.picoxr.vragent"
-    android:versionCode="3"
-    android:versionName="1.1.1">
+    android:versionCode="5"
+    android:versionName="1.2.1">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="29" />
 
@@ -34,7 +34,7 @@
         <service
             android:name=".AgentService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="dataSync|microphone" />
 
         <receiver android:name=".TtsTestReceiver" android:exported="true">
             <intent-filter>
@@ -51,6 +51,8 @@
                 <action android:name="com.picoxr.vragent.HIDE_UI" />
                 <action android:name="com.picoxr.vragent.CLEAR_UI" />
                 <action android:name="com.picoxr.vragent.SET_THINKING" />
+                <action android:name="com.picoxr.vragent.WAKE_TEST" />
+                <action android:name="com.picoxr.vragent.SET_WAKE" />
             </intent-filter>
         </receiver>
 

@@ -26,6 +26,10 @@ public class CommandReceiver extends BroadcastReceiver {
     public static final String ACTION_CLEAR = "com.picoxr.vragent.CLEAR_UI";
     /** Automation: set reasoning effort (default/low/high/max). */
     public static final String ACTION_THINKING = "com.picoxr.vragent.SET_THINKING";
+    /** Simulate wake-word detection (opens the panel and starts voice input). */
+    public static final String ACTION_WAKE_TEST = "com.picoxr.vragent.WAKE_TEST";
+    /** Automation: set wake word / enable: --es word "你好御坂" --ez enabled true */
+    public static final String ACTION_WAKE_SET = "com.picoxr.vragent.SET_WAKE";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -54,6 +58,21 @@ public class CommandReceiver extends BroadcastReceiver {
             String level = intent.getStringExtra("level");
             SettingsStore.setThinking(context, level);
             Log.i("VrAgentCmd", "thinking=" + SettingsStore.thinking(context));
+        } else if (ACTION_WAKE_TEST.equals(action)) {
+            Log.i("VrAgentCmd", "WAKE_TEST");
+            Intent svc = new Intent(context, AgentService.class);
+            svc.setAction(AgentService.ACTION_WAKE_TEST);
+            context.startForegroundService(svc);
+        } else if (ACTION_WAKE_SET.equals(action)) {            String word = intent.getStringExtra("word");
+            boolean enabled = intent.getBooleanExtra("enabled",
+                    SettingsStore.wakeEnabled(context));
+            if (word != null) SettingsStore.setWakeWord(context, word);
+            SettingsStore.setWakeEnabled(context, enabled);
+            Log.i("VrAgentCmd", "wake enabled=" + enabled
+                    + " word=" + SettingsStore.wakeWord(context));
+            Intent svc = new Intent(context, AgentService.class);
+            svc.setAction(AgentService.ACTION_WAKE_RELOAD);
+            context.startForegroundService(svc);
         } else if (ACTION_SHOW.equals(action) || ACTION_HIDE.equals(action)
                 || ACTION_CLEAR.equals(action)) {
             Log.i("VrAgentCmd", action);

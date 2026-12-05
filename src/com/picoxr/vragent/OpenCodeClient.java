@@ -30,7 +30,7 @@ public final class OpenCodeClient {
 
     private static final String TAG = "VrAgentApi";
     public static final String BASE = "https://opencode.ai/inference/go";
-    public static final String USER_AGENT = "PicoVrAgent/1.1.1";
+    public static final String USER_AGENT = "PicoVrAgent/1.2.1";
 
     public static final class Message {
         public final String role;

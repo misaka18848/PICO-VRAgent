@@ -71,6 +71,8 @@ public final class TtsEngine {
     /** Bumped on every speak/stop so an in-flight synthesis aborts. */
     private volatile int speakSeq;
     private volatile AudioTrack track;
+    /** Approximate end of audible TTS; used to keep wake-word capture quiet. */
+    private volatile long speakingUntil;
 
     public static TtsEngine get(Context context) {
         TtsEngine e = sInstance;
@@ -250,6 +252,7 @@ public final class TtsEngine {
     public void speak(final String text, final float speed) {
         if (text == null || text.length() == 0) return;
         stop();
+        markSpeaking(text, speed);
         final int seq = ++speakSeq;
         if (systemReady) {
             speakSystem(text, speed, seq);
@@ -328,6 +331,7 @@ public final class TtsEngine {
     }
 
     public void stop() {
+        speakingUntil = 0;
         speakSeq++;
         TextToSpeech st = systemTts;
         if (st != null) {
@@ -441,6 +445,19 @@ public final class TtsEngine {
         return out;
     }
 
+    /** True while TTS is (approximately) audible; wake-word mic is ignored. */
+    public boolean isSpeaking() {
+        return speakingUntil > android.os.SystemClock.uptimeMillis();
+    }
+
+    private void markSpeaking(String text, float speed) {
+        float rate = speed < 0.5f ? 0.5f : speed;
+        long ms = (long) (text.length() * 300 / rate) + 3000L;
+        if (ms < 3000L) ms = 3000L;
+        if (ms > 300000L) ms = 300000L;
+        speakingUntil = android.os.SystemClock.uptimeMillis() + ms;
+    }
+
     private void play(float[] samples, int sampleRate, int seq) throws Exception {
         short[] pcm = new short[samples.length];
         for (int i = 0; i < samples.length; i++) {
@@ -452,6 +469,9 @@ public final class TtsEngine {
         int minBuf = AudioTrack.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT);
+        long audioMs = pcm.length * 1000L / Math.max(1, sampleRate);
+        speakingUntil = Math.max(speakingUntil,
+                android.os.SystemClock.uptimeMillis() + audioMs + 300);
         int bufSize = Math.max(minBuf, 8192);
         AudioTrack t = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()

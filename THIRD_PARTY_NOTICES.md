@@ -7,6 +7,10 @@
 - **sherpa-onnx** (`libs/sherpa/classes.jar`, `lib/arm64-v8a/*.so`) —
   Apache License 2.0. https://github.com/k2-fsa/sherpa-onnx
 
+- **sherpa-onnx KWS model** (`assets/kws/*.onnx`, `assets/kws/tokens.txt`) —
+  Apache License 2.0. Model: `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01`.
+  https://github.com/k2-fsa/sherpa-onnx/releases/tag/kws-models
+
 - **Kotlin standard library** (`libs/kotlin-stdlib.jar`) — Apache License 2.0.
   https://github.com/JetBrains/kotlin
 
