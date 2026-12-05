@@ -64,6 +64,8 @@ public final class ImeVoiceBridge {
     private static volatile Context sContext;
     /** Overlay mode: results go to the agent, NOT to the focused input field. */
     private static volatile boolean sOverlay;
+    /** The overlay path started the engine directly (not via dkg.F()). */
+    private static volatile boolean sDirectStart;
     private static final StringBuilder sCommitted = new StringBuilder();
     private static final StringBuilder sPending = new StringBuilder();
 
@@ -324,6 +326,13 @@ public final class ImeVoiceBridge {
     }
 
     private static void start(ClassLoader cl) {
+        // Overlay mode: start the recogniser engine directly. dkg.F() also
+        // touches the IME voice window, which can NPE when another app is on
+        // top (or the keyboard was never shown), killing the IME process.
+        if (sOverlay && startEngineDirect(cl)) {
+            Log.i(TAG, "engine direct start (overlay)");
+            return;
+        }
         Object dkg = sDkg;
         if (dkg != null) {
             try {
@@ -353,7 +362,26 @@ public final class ImeVoiceBridge {
         }
     }
 
+    /** Start the engine without any IME UI; used in overlay mode. */
+    private static boolean startEngineDirect(ClassLoader cl) {
+        if (sDirectStart) stop(cl);
+        try {
+            Object engine = engine(cl);
+            Method m = engine.getClass().getDeclaredMethod(
+                    "a", boolean.class, boolean.class, int.class);
+            m.setAccessible(true);
+            m.invoke(engine, true, true, 0);
+            sDirectStart = true;
+            return true;
+        } catch (Throwable t) {
+            Log.e(TAG, "engine direct start failed", t);
+            return false;
+        }
+    }
+
     private static void stop(ClassLoader cl) {
+        boolean direct = sDirectStart;
+        sDirectStart = false;
         Object dkg = sDkg;
         if (dkg != null) {
             try {
@@ -361,22 +389,24 @@ public final class ImeVoiceBridge {
                     XposedHelpers.callMethod(dkg, "H");
                     Log.i(TAG, "dkg.H() stop");
                 }
-                return;
             } catch (Throwable t) {
                 Log.e(TAG, "dkg.H failed", t);
             }
         }
-        try {
-            Method m = engine(cl).getClass().getDeclaredMethod("a");
-            m.setAccessible(true);
-            m.invoke(engine(cl));
-            Log.i(TAG, "engine.a() stop");
-        } catch (Throwable t) {
-            Log.e(TAG, "voice stop failed", t);
+        if (direct) {
+            try {
+                Method m = engine(cl).getClass().getDeclaredMethod("a");
+                m.setAccessible(true);
+                m.invoke(engine(cl));
+                Log.i(TAG, "engine.a() stop (direct)");
+            } catch (Throwable t) {
+                Log.e(TAG, "direct stop failed", t);
+            }
         }
     }
 
     private static void cancel(ClassLoader cl) {
+        sDirectStart = false;
         try {
             Method m = engine(cl).getClass().getDeclaredMethod("b");
             m.setAccessible(true);

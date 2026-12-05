@@ -9,6 +9,9 @@ import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -114,6 +117,7 @@ public final class AgentOverlay {
     private final Context context;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final WindowManager wm;
+    private final AudioManager audioManager;
 
     private View root;
     private LinearLayout messages;
@@ -132,6 +136,8 @@ public final class AgentOverlay {
     private boolean voiceMode;
     private boolean sending;
     private boolean receiverRegistered;
+    private AudioFocusRequest voiceFocusRequest;
+    private boolean voiceFocusHeld;
     /** We stopped the recogniser and are waiting for its final full result. */
     private boolean pendingVoiceSend;
 
@@ -174,6 +180,14 @@ public final class AgentOverlay {
                 pendingVoiceSend = false;
                 send();
             }
+        }
+    };
+
+    /** Small delay so the wake-word AudioRecord is fully released first. */
+    private final Runnable startVoiceBroadcast = new Runnable() {
+        @Override
+        public void run() {
+            if (voiceMode) sendVoice(ImeVoiceBridge.ACTION_START, true);
         }
     };
 
@@ -221,6 +235,7 @@ public final class AgentOverlay {
     public AgentOverlay(Context context) {
         this.context = context.getApplicationContext();
         this.wm = (WindowManager) this.context.getSystemService(Context.WINDOW_SERVICE);
+        this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public boolean isShowing() {
@@ -608,7 +623,9 @@ public final class AgentOverlay {
         voiceMode = true;
         input.setText("");
         input.setHint("正在听…");
-        sendVoice(ImeVoiceBridge.ACTION_START, true);
+        requestVoiceFocus();
+        handler.removeCallbacks(startVoiceBroadcast);
+        handler.postDelayed(startVoiceBroadcast, 150);
         updateMicButton();
         Log.i(TAG, "voice start (overlay)");
     }
@@ -617,7 +634,9 @@ public final class AgentOverlay {
         if (!voiceMode) return;
         voiceMode = false;
         handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(startVoiceBroadcast);
         sendVoice(ImeVoiceBridge.ACTION_STOP, false);
+        abandonVoiceFocus();
         updateMicButton();
         if (input != null) input.setHint("点 🎤 说话");
     }
@@ -712,8 +731,44 @@ public final class AgentOverlay {
         Log.i(TAG, "voice finishing, waiting final result");
     }
 
-    private void sendVoice(String action, boolean overlay) {
+    /** Ask other audio apps to pause so the microphone can be used for voice input. */
+    private void requestVoiceFocus() {
+        if (audioManager == null || voiceFocusHeld) return;
         try {
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            voiceFocusRequest = new AudioFocusRequest.Builder(
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(true)
+                    .setOnAudioFocusChangeListener(
+                            new AudioManager.OnAudioFocusChangeListener() {
+                                @Override public void onAudioFocusChange(int change) {
+                                    Log.i(TAG, "voice audio focus change=" + change);
+                                }
+                            })
+                    .build();
+            int r = audioManager.requestAudioFocus(voiceFocusRequest);
+            voiceFocusHeld = r == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            Log.i(TAG, "voice audio focus result=" + r);
+        } catch (Throwable t) {
+            Log.e(TAG, "voice audio focus failed", t);
+        }
+    }
+
+    private void abandonVoiceFocus() {
+        if (audioManager == null || !voiceFocusHeld) return;
+        try {
+            audioManager.abandonAudioFocusRequest(voiceFocusRequest);
+        } catch (Throwable t) {
+            Log.w(TAG, "abandon voice focus failed", t);
+        }
+        voiceFocusHeld = false;
+    }
+
+    private void sendVoice(String action, boolean overlay) {        try {
             Intent i = new Intent(action);
             i.setPackage(IME_PACKAGE);
             i.putExtra(ImeVoiceBridge.EXTRA_OVERLAY, overlay);

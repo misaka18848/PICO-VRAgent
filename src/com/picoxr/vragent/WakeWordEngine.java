@@ -5,6 +5,10 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.media.AudioRecordingConfiguration;
 import android.media.MediaRecorder;
 import android.os.PowerManager;
 import android.util.Log;
@@ -70,6 +74,7 @@ public final class WakeWordEngine {
     private final Object lock = new Object();
     private final short[] pcm = new short[CHUNK_SAMPLES];
     private final PowerManager power;
+    private final AudioManager audio;
 
     private volatile Listener listener;
     private volatile boolean wanted;
@@ -93,6 +98,7 @@ public final class WakeWordEngine {
     private boolean speechActive;
     private int silentAfterSpeech;
     private int idleChunks;
+    private int silenceCheckCounter;
 
     public static WakeWordEngine get(Context context) {
         WakeWordEngine e = sInstance;
@@ -111,6 +117,7 @@ public final class WakeWordEngine {
     private WakeWordEngine(Context context) {
         this.context = context;
         this.power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        this.audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
     }
 
     public void setListener(Listener l) {
@@ -264,6 +271,12 @@ public final class WakeWordEngine {
                         }
                     }
                     if (record == null) {
+                        String other = otherRecorderPackage();
+                        if (other != null) {
+                            status = "麦克风被 " + other + " 占用";
+                            sleep(1200);
+                            continue;
+                        }
                         if (!openRecord()) {
                             status = "麦克风打开失败";
                             sleep(1200);
@@ -291,6 +304,23 @@ public final class WakeWordEngine {
 
                     AudioRecord r = record;
                     if (r == null) continue;
+                    if ((++silenceCheckCounter % 10) == 0) {
+                        if (isSilenced(r)) {
+                            Log.i(TAG, "mic silenced by another app -> release");
+                            status = "麦克风被其他应用占用";
+                            releaseRecord();
+                            sleep(1000);
+                            continue;
+                        }
+                        String other = otherRecorderPackage();
+                        if (other != null) {
+                            Log.i(TAG, "yielding mic to " + other);
+                            status = "麦克风被 " + other + " 占用";
+                            releaseRecord();
+                            sleep(1000);
+                            continue;
+                        }
+                    }
                     int n = r.read(pcm, 0, pcm.length);
                     if (n <= 0) {
                         if (n == AudioRecord.ERROR_DEAD_OBJECT
@@ -441,8 +471,42 @@ public final class WakeWordEngine {
         return new KeywordSpotter(null, cfg);
     }
 
-    private boolean openRecord() {
-        releaseRecord();
+    /** True when the system muted our capture because another app has the mic. */
+    private boolean isSilenced(AudioRecord r) {
+        try {
+            AudioRecordingConfiguration c = r.getActiveRecordingConfiguration();
+            return c != null && c.isClientSilenced();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** "其他应用" while another recorder owns/uses the mic, otherwise null. */
+    private String otherRecorderPackage() {
+        if (audio == null) return null;
+        try {
+            List<AudioRecordingConfiguration> configs = audio.getActiveRecordingConfigurations();
+            if (configs == null) return null;
+            AudioRecord self = record;
+            int selfSession = -1;
+            if (self != null) {
+                try { selfSession = self.getAudioSessionId(); } catch (Throwable ignored) { }
+            }
+            int others = 0;
+            for (AudioRecordingConfiguration c : configs) {
+                // REMOTE_SUBMIX clients are playback taps, not mic users.
+                if (c.getClientAudioSource() == MediaRecorder.AudioSource.REMOTE_SUBMIX) continue;
+                if (selfSession >= 0 && c.getClientAudioSessionId() == selfSession) continue;
+                others++;
+            }
+            if (others > 0) return "其他应用";
+        } catch (Throwable t) {
+            Log.w(TAG, "active recordings query failed", t);
+        }
+        return null;
+    }
+
+    private boolean openRecord() {        releaseRecord();
         try {
             int min = AudioRecord.getMinBufferSize(SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);

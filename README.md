@@ -50,6 +50,8 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 - 静音时不跑模型（RMS 能量门限 + 300 ms 预录），空闲 CPU 约 0.6%；检测到说话
   才短暂推理；
 - 唤醒后直接开始语音输入（等同于点 🎤；面板没打开时不会监听）；
+- 开始语音输入时会请求临时独占音频焦点，并直接启动识别引擎（绕过 IME 语音窗口），
+  所以有其它应用占用/前台使用麦克风时不会再导致讯飞进程崩溃；停止后立即释放麦克风；
 - 仅支持中文/拼音，英文按字母 token 处理。
 
 ## 当前状态
@@ -62,6 +64,7 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | 任务中止（发送后 🎤 → ⏹） | ✅ |
 | 离线自定义唤醒词（默认“你好御坂”） | ✅ |
 | 唤醒词门控（面板打开/亮屏才监听，静音不推理） | ✅ |
+| 多应用麦克风共存（音频焦点 + 绕过 IME 窗口） | ✅ |
 | 流式输出自动滚动跟随 | ✅ |
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
@@ -286,7 +289,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.2.1`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.2.2`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 
