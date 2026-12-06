@@ -99,6 +99,7 @@ public final class WakeWordEngine {
     private int silentAfterSpeech;
     private int idleChunks;
     private int silenceCheckCounter;
+    private volatile boolean reloadSpotter;
 
     public static WakeWordEngine get(Context context) {
         WakeWordEngine e = sInstance;
@@ -137,8 +138,7 @@ public final class WakeWordEngine {
     }
 
     /** Re-read settings and (re)arm the listener. Safe from the main thread. */
-    public void reload() {
-        ensureThread();
+    public void reload() {        ensureThread();
         wanted = SettingsStore.wakeEnabled(context);
         if (!wanted) {
             paused = true;
@@ -166,6 +166,20 @@ public final class WakeWordEngine {
         }
         paused = false;
         status = listening ? "监听中" : "启动中…";
+    }
+
+    /**
+     * Force the wake loop to rebuild its model/stream. Used after companion
+     * mode, which can leave the recogniser's audio/decoder state stale.
+     */
+    public void restart() {
+        ensureThread();
+        wanted = SettingsStore.wakeEnabled(context);
+        reloadSpotter = true;
+        paused = false;
+        releaseRecord();
+        status = wanted ? "重启中…" : "未启用";
+        Log.i(TAG, "wake restart requested");
     }
 
     private boolean gateOpen() {
@@ -242,6 +256,12 @@ public final class WakeWordEngine {
         try {
             while (running) {
                 try {
+                    if (reloadSpotter) {
+                        reloadSpotter = false;
+                        closeSpotter();
+                        activeWord = null;
+                        status = "重启中…";
+                    }
                     if (power != null && !power.isInteractive()) {
                         // Polling only turns capture off. Turning it back on is
                         // driven by ACTION_SCREEN_ON / ACTION_USER_PRESENT, so a
@@ -269,6 +289,13 @@ public final class WakeWordEngine {
                             sleep(2000);
                             continue;
                         }
+                    }
+                    // The user may have entered companion mode/TTS while the
+                    // model was loading; honor the pause before opening the mic.
+                    if (!gateOpen() || paused) {
+                        releaseRecord();
+                        sleep(120);
+                        continue;
                     }
                     if (record == null) {
                         String other = otherRecorderPackage();

@@ -202,6 +202,22 @@ public final class AgentTools {
         return out;
     }
 
+    /** Internal control tool; always available, even when companion tools are off. */
+    public static OpenCodeClient.ToolDef companionDefinition() {
+        JSONObject p = props("action",
+                "One of: enter, exit, pause, resume, mute, unmute");
+        try {
+            p.put("seconds", prop("integer",
+                    "For action=mute: temporary mute duration in seconds; 0/omitted = until unmuted"));
+        } catch (Throwable ignored) { }
+        return new OpenCodeClient.ToolDef("companion_control",
+                "Control companion mode from natural language. Use it when the user asks you "
+                        + "to accompany them (play a game, watch a show, chat together), to stop/pause, "
+                        + "or to mute/unmute proactive comments. Do not wait for exact fixed phrases. "
+                        + "For a new companion session, open the requested app first, then call action=enter.",
+                schema(p, new String[]{"action"}));
+    }
+
     public static String execute(Context ctx, String name, JSONObject args) {
         args = args == null ? new JSONObject() : args;
         try {
@@ -220,6 +236,7 @@ public final class AgentTools {
             if ("read_screen".equals(name)) return readScreen(ctx);
             if ("window_control".equals(name)) return windowControl(ctx, args);
             if ("ime_text".equals(name)) return imeText(ctx, args.optString("text"));
+            if ("companion_control".equals(name)) return companionControl(args);
 
             if ("uninstall_app".equals(name)) return uninstallApp(ctx, args.optString("app"));
             if ("clear_app_data".equals(name)) return clearAppData(ctx, args.optString("app"));
@@ -242,6 +259,14 @@ public final class AgentTools {
     }
 
     // ---------------- SAFE tools ----------------
+
+    private static String companionControl(JSONObject args) {
+        String action = args.optString("action", "").trim().toLowerCase();
+        int seconds = args.optInt("seconds", 0);
+        AgentOverlay overlay = AgentOverlay.get();
+        if (overlay == null) return "ERROR: agent UI not ready";
+        return overlay.requestCompanionAction(action, seconds);
+    }
 
     private static String listApps(Context ctx) {
         PackageManager pm = ctx.getPackageManager();
@@ -272,12 +297,83 @@ public final class AgentTools {
     private static String openApp(Context ctx, String query) {
         String pkg = resolvePackage(ctx, query);
         if (pkg == null) return "ERROR: app not found: " + query + "\n" + suggest(ctx, query);
+        if (isAppOpen(ctx, pkg)) {
+            return "OK: " + pkg + " 已经在运行/窗口可见，未重复启动";
+        }
         PackageManager pm = ctx.getPackageManager();
         Intent launch = pm.getLaunchIntentForPackage(pkg);
         if (launch == null) return "ERROR: " + pkg + " has no launchable activity";
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         ctx.startActivity(launch);
         return "OK: opened " + pkg;
+    }
+
+    /** True when the app is already foreground or has a visible 2D/VR window. */
+    private static boolean isAppOpen(Context ctx, String pkg) {
+        try {
+            String current = currentApp();
+            if (current != null && current.contains(pkg)) return true;
+            String windows = su("dumpsys window windows 2>/dev/null | grep -m1 '"
+                    + pkg + "'", 5000);
+            if (windows != null && !windows.trim().isEmpty()) return true;
+            return open2DWindows().contains(pkg);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /** Packages with an open PICO 2D virtual display (NS_APP[pkg]). */
+    private static List<String> open2DWindows() {
+        List<String> out = new ArrayList<String>();
+        try {
+            String dump = su("dumpsys display 2>/dev/null", 8000);
+            if (dump == null) return out;
+            int idx = 0;
+            while ((idx = dump.indexOf("NS_APP[", idx)) >= 0) {
+                int end = dump.indexOf(']', idx);
+                if (end < 0) break;
+                String pkg = dump.substring(idx + 7, end);
+                if (!pkg.isEmpty() && !out.contains(pkg)) out.add(pkg);
+                idx = end + 1;
+            }
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private static volatile String sForegroundHint;
+    private static volatile long sForegroundAt;
+
+    /** Compact foreground/visible-window hint for the model (cached ~3s). */
+    public static String foregroundHint(Context ctx) {
+        long now = System.currentTimeMillis();
+        String cached = sForegroundHint;
+        if (cached != null && now - sForegroundAt < 3000) return cached;
+        try {
+            String act = su("dumpsys activity activities 2>/dev/null | grep -m1 -E "
+                    + "'mResumedActivity|topResumedActivity'", 6000);
+            String win = currentApp();
+            List<String> twoD = open2DWindows();
+            StringBuilder sb = new StringBuilder();
+            if (act != null && !act.trim().isEmpty()) sb.append(act.trim());
+            if (win != null && !win.trim().isEmpty()) {
+                if (sb.length() > 0) sb.append(" | ");
+                sb.append(win.trim());
+            }
+            if (!twoD.isEmpty()) {
+                sb.append(" | visible2D=");
+                for (int i = 0; i < twoD.size() && i < 8; i++) {
+                    if (i > 0) sb.append(',');
+                    sb.append(twoD.get(i));
+                }
+            }
+            String hint = sb.length() == 0 ? "unknown" : sb.toString();
+            if (hint.length() > 600) hint = hint.substring(0, 600);
+            sForegroundHint = hint;
+            sForegroundAt = now;
+            return hint;
+        } catch (Throwable t) {
+            return "unknown";
+        }
     }
 
     private static String closeApp(Context ctx, String query) {

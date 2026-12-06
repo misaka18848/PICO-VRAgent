@@ -30,6 +30,8 @@ public class CommandReceiver extends BroadcastReceiver {
     public static final String ACTION_WAKE_TEST = "com.picoxr.vragent.WAKE_TEST";
     /** Automation: set wake word / enable: --es word "你好御坂" --ez enabled true */
     public static final String ACTION_WAKE_SET = "com.picoxr.vragent.SET_WAKE";
+    /** Automation: companion mode on/off: --ez enabled true|false */
+    public static final String ACTION_COMPANION = "com.picoxr.vragent.SET_COMPANION";
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -72,6 +74,14 @@ public class CommandReceiver extends BroadcastReceiver {
                     + " word=" + SettingsStore.wakeWord(context));
             Intent svc = new Intent(context, AgentService.class);
             svc.setAction(AgentService.ACTION_WAKE_RELOAD);
+            context.startForegroundService(svc);
+        } else if (ACTION_COMPANION.equals(action)) {
+            boolean enabled = intent.getBooleanExtra("enabled", true);
+            Log.i("VrAgentCmd", "companion enabled=" + enabled);
+            SettingsStore.setCompanionEnabled(context, enabled);
+            Intent svc = new Intent(context, AgentService.class);
+            svc.setAction(AgentService.ACTION_COMPANION);
+            svc.putExtra("enabled", enabled);
             context.startForegroundService(svc);
         } else if (ACTION_SHOW.equals(action) || ACTION_HIDE.equals(action)
                 || ACTION_CLEAR.equals(action)) {

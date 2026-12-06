@@ -7,8 +7,9 @@ PICO 4 上的 2D 悬浮 Agent：
 - 语音结果通过广播直接送到悬浮窗（不依赖 InputConnection）；
 - 语音停顿后先等 IME 的最终整句结果再发送；任务执行期间 🎤 变为 ⏹，可随时中止；
 - 离线自定义唤醒词（sherpa-onnx KWS，默认“你好御坂”，面板打开时才监听）；
+- **陪伴模式**：常开语音 + 本地 1 fps 画面感知 + 按画面变化主动吐槽，模型可通过自然语言进入/退出；
 - 回复流式显示并自动跟随到底部；▲ 暂停跟随，▼ 回到最新；
-- TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底；
+- TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底，音量 0–100% 可调；
 - 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
 - 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
 - 工具/危险操作二次确认。
@@ -54,6 +55,50 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
   所以有其它应用占用/前台使用麦克风时不会再导致讯飞进程崩溃；停止后立即释放麦克风；
 - 仅支持中文/拼音，英文按字母 token 处理。
 
+## 陪伴模式（持续激活）
+
+用于“陪我玩会儿游戏 / 一起看会儿番 / 随便聊两句”这类长时间陪伴场景。
+
+进入方式：
+
+- 普通唤醒后直接说：**“陪我玩会儿 VRChat”**、**“和我一起看会儿番”**、**“陪我聊会儿”**
+- 设置页「陪伴模式（持续激活）」开关
+- 悬浮窗顶部 `∞` 按钮
+- 模型通过内部工具 `companion_control` 的 `enter` 动作进入；需要新应用时会先判断
+  当前画面/窗口，已经在运行的应用不会重复 `open_app`
+
+陪伴中会自动循环：
+
+```
+听 → 识别断句 → 请求模型 → TTS → 再听
+```
+
+- 半双工：模型思考/朗读时不抓帧、不识别，避免自听；
+- 默认聊天模式，不调用普通工具；设置里可单独允许；
+- 模型可按自然语言退出/暂停/恢复/静音，不需要固定口令：
+  - `companion_control exit` / `pause` / `resume`
+  - `companion_control mute seconds=120`（任意秒数）/ `unmute`
+- 固定说法（“退出陪伴”“安静 2 分钟”“可以吐槽了”）仍然保留为快速路径。
+
+### 画面感知与主动吐槽
+
+- 新增 `ScreenWatcher`：本地最高 **1 fps** 抓左眼画面，低分辨率用于变化检测；
+- 画面明显变化时生成一张高清帧；模型通过隐藏控制行调整采样策略：
+  ```
+  [[watch check=0.5 hi=5 gap=30 detail=low]]
+  ```
+  客户端解析后剥掉，不朗读、不进历史，并按设置页上下限夹紧；
+- 用陀螺仪做头部运动门控，转头不会误判成场景变化；
+- 用户开口时记录最近一帧作为“开口帧”，随该轮请求发给模型；
+- 主动吐槽只在画面明显变化且冷却时间到的时候触发，回复 `SILENT` 则不发声；
+- 图片只在内存中，不写磁盘、不进历史；
+- 画面连续纯黑/受保护时告知用户并退出陪伴模式（不做降级）；
+- 设置页可配：检测频率上下限、灵敏度、画面宽度、高清帧间隔/每分钟上限、
+  吐槽间隔/每分钟上限、是否允许工具、省流模式（VAD 触发 ASR）。
+
+陪伴模式目前标记为**实验性**：连续 ASR + 抓帧的耗电、不同游戏/影视 App 的
+抓帧兼容性、主动吐槽频率仍需要实机调参。
+
 ## 当前状态
 
 | 模块 | 状态 |
@@ -65,6 +110,11 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | 离线自定义唤醒词（默认“你好御坂”） | ✅ |
 | 唤醒词门控（面板打开/亮屏才监听，静音不推理） | ✅ |
 | 多应用麦克风共存（音频焦点 + 绕过 IME 窗口） | ✅ |
+| 陪伴模式（常开语音 + 画面感知 + 主动吐槽） | ✅（实验性） |
+| 自然语言陪伴控制（`companion_control`） | ✅ |
+| 画面采样（左眼、本地 1 fps、头动门控、变化高清） | ✅ |
+| TTS 音量 0–100%（系统/离线引擎） | ✅ |
+| 工具调用轮数可配置（可“不限”） | ✅ |
 | 流式输出自动滚动跟随 | ✅ |
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
@@ -162,8 +212,12 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
   唤醒词卡片里的「应用唤醒词」只立即应用唤醒词。
 - 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
   漏字或断句错误，请结合上下文推断真实意图。
-- 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 滑杆。
-- 模型、思考强度、TTS、语速、System Prompt、清空会话等在 ⚙ 设置页。
+- 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 语速滑杆和
+  0–100% 音量滑杆（与系统媒体音量独立）。
+- 陪伴模式：普通唤醒后说“陪我玩会儿赛车游戏”等，模型会判断应用是否已启动，
+  未启动才 `open_app`，然后进入陪伴模式；退出/暂停/静音也可直接用自然语言说。
+- 普通模式工具调用轮数可在设置页选 10/20/50/100/不限；不再限制重复工具调用。
+- 模型、思考强度、TTS、语速、TTS 音量、System Prompt、清空会话等在 ⚙ 设置页。
 
 ## 工具
 
@@ -174,7 +228,8 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 | 工具 | 说明 |
 |---|---|
 | `list_apps` | 列出可启动应用（label \| package） |
-| `open_app` | 按名称/包名打开应用 |
+| `open_app` | 按名称/包名打开应用；已在前台或窗口可见时直接返回 already，不重复启动 |
+| `companion_control` | 内部工具：模型按自然语言控制陪伴模式 `enter/exit/pause/resume/mute/unmute`，普通模式也提供 |
 | `close_app` | 强制停止应用 |
 | `media_control` | 播放/暂停/上一首/下一首/停止 |
 | `volume` | 音量加/减/设置/静音 |
@@ -192,6 +247,10 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 
 `app-control` 技能还提供 `app_screen` / `app_input` / `app_type` 三个 2D 应用
 截图与控制工具；技能工具是动态加载的，完整说明见 [`SKILLS.md`](SKILLS.md)。
+
+每轮请求会附带当前前台 Activity、焦点窗口和已打开的 2D 窗口（`NS_APP[pkg]`），
+帮助模型判断应用是否已经启动；`open_app` 自身也会做前台/窗口/2D display 检查，
+已打开时不会重新启动。
 
 `window_control` 通过 WinBridge 在 system_server 里的广播命令通道
 （`com.picoxr.winbridge.CMD`）修改面板的归一化位置，只对 WinBridge
@@ -266,6 +325,10 @@ adb shell "am broadcast -a com.picoxr.vragent.SEND_TEXT \
 # 语音开始/停止
 adb shell am broadcast -a com.picoxr.vragent.VOICE -p com.picoxr.vragent
 
+# 陪伴模式开/关
+adb shell am broadcast -a com.picoxr.vragent.SET_COMPANION \
+  --ez enabled true -p com.picoxr.vragent
+
 # 确认/拒绝危险操作（UI 按钮的等价命令）
 adb shell "am broadcast -a com.picoxr.vragent.CONFIRM --ez approve true -p com.picoxr.vragent"
 
@@ -289,7 +352,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.2.2`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.3.0`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 
@@ -298,6 +361,10 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 ## 已知限制
 
 - 改 hook 后必须重启 IME 进程/设备，否则讯飞进程仍运行旧模块代码。
+- 陪伴模式为实验性：本地 1 fps `screencap` 可能影响部分游戏帧率；不同影视 App 的
+  受保护画面会被判为黑屏并退出陪伴模式；主动吐槽频率仍可能偏多。
+- 陪伴模式的连续 ASR、抓帧和主动模型请求会增加耗电与流量；可在设置里降低检测频率、
+  调低吐槽频率或开启省流模式。
 - 冷启动后如果键盘从未出现过，`app.dkg` 可能还没创建；hook 会退回
   `coz.a(true,true,0)` 直接启动引擎，识别结果仍由 `cpb` 回调广播。
 - 系统 TTS 引擎首次启动会申请权限（已授权后不再弹）；本仓库不附带引擎 APK。

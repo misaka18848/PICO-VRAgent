@@ -4,6 +4,7 @@ import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioTrack;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -301,7 +302,11 @@ public final class TtsEngine {
                 try {
                     t.setSpeechRate(speed);
                 } catch (Throwable ignored) { }
-                int r = t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "vragent-" + seq);
+                Bundle params = new Bundle();
+                params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME,
+                        SettingsStore.ttsVolume(context));
+                int r = t.speak(text, TextToSpeech.QUEUE_FLUSH, params,
+                        "vragent-" + seq);
                 Log.i(TAG, "system speak text=" + text + " result=" + r);
             }
         });
@@ -487,6 +492,9 @@ public final class TtsEngine {
                 .setBufferSizeInBytes(bufSize)
                 .build();
         track = t;
+        try {
+            t.setVolume(SettingsStore.ttsVolume(context));
+        } catch (Throwable ignored) { }
         t.play();
         int offset = 0;
         while (offset < pcm.length && seq == speakSeq) {

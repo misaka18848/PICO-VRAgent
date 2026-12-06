@@ -35,6 +35,8 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Compact floating agent panel. Visual language follows PICO's own settings
@@ -47,12 +49,13 @@ import java.util.UUID;
  */
 public final class AgentOverlay {
 
+    private static volatile AgentOverlay sInstance;
+
     private static final String TAG = "VrAgentUi";
     private static final String IME_PACKAGE = "com.iflytek.inputmethod.pico";
     private static final String PREFS = "vragent";
     private static final String KEY_HISTORY = "history";
     private static final String KEY_SESSION = "session_id";
-    private static final int MAX_ROUNDS = 20;
     private static final int MAX_CONTEXT = 30;
 
     // PICO OS UI palette (from com.picovr.settings resources).
@@ -71,6 +74,19 @@ public final class AgentOverlay {
                     + "断句错误或缺少标点。请结合上下文推断用户的真实意图，不要因为字面错误而误解；"
                     + "关键信息不确定时先用一句话确认。";
 
+    private static final String COMPANION_PROMPT =
+            "陪伴模式：用户可能正在打游戏或看电影。像朋友一样用 1-2 句短句回应，口语化，"
+                    + "不要长篇大论，不要念列表，不要主动控制媒体或打开应用。"
+                    + "画面中可能包含助手自己的悬浮 UI，它不是游戏/电影内容，请忽略，不要评论它。"
+                    + "主动评论时只针对当前画面里值得说的点，不剧透用户还没看到的内容，不要重复上一句。"
+                    + "你可以调用 companion_control 按用户的自然语言退出/暂停/恢复陪伴模式，"
+                    + "或临时静音/取消静音主动吐槽；不要只等固定口令。";
+
+    private static final String PROACTIVE_PROMPT =
+            "你现在是在主动看一眼用户当前的游戏/电影画面。"
+                    + "如果值得说一句短吐槽就回复一句；如果没什么值得说的，只回复 SILENT。"
+                    + "不要解释你在看画面，不要调用工具，不要剧透，不要重复最近说过的话。";
+
     private static final String TOOLS_PROMPT =
             "You are a VR assistant running inside a PICO 4 headset. "
                     + "Use the provided tools to control apps, media, volume, URLs, search and device info. "
@@ -78,6 +94,12 @@ public final class AgentOverlay {
                     + "are confirmed by the user in the UI: call them and wait for the tool result; never claim success first. "
                     + "To read the VR view use read_screen; for a 2D app window use app_screen "
                     + "(temporary screenshots are deleted after use). "
+                    + "Use companion_control for natural-language requests to accompany the user "
+                    + "(for example playing a game together or watching a show together), to stop or "
+                    + "pause companion mode, or to mute/unmute proactive comments. Do not wait for an "
+                    + "exact fixed phrase. If a new app is requested, check the current foreground hint "
+                    + "first: if the requested app is already open/visible, do NOT call open_app; go "
+                    + "straight to companion mode. Otherwise open it first, then enter companion mode. "
                     + "Keep answers short and speakable, in the same language as the user.";
 
     private static final String PICO_PROMPT =
@@ -94,8 +116,7 @@ public final class AgentOverlay {
                     + "verify, and do not repeat the same action if the screen did not change. "
                     + "Use list_windows to see open 2D panels (package, displayId, size). If no window appears "
                     + "after one retry, stop and report; do not spam open_app or list_apps. "
-                    + "Do not repeat the same tool call with the same arguments more than twice. If two "
-                    + "attempts fail, stop and tell the user what you see. "
+                    + "If an action fails twice, stop and tell the user what you see. "
                     + "Before acting, look at the latest screenshot: if it already shows the requested "
                     + "result (page title, playlist, song, search result), STOP and report success; do "
                     + "not keep tapping or press back after success. open_app may resume the app's last "
@@ -154,6 +175,30 @@ public final class AgentOverlay {
     private int pendingGen;
     /** Transient base64 JPEG from read_screen; never written to history. */
     private volatile String pendingImageBase64;
+    private String pendingImageLabel =
+            "这是当前屏幕截图（临时图像，已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
+
+    // ---------------- companion mode ----------------
+    private boolean companionActive;
+    private boolean companionPaused;
+    private boolean companionProactiveBusy;
+    private long companionMuteUntil;
+    private long companionLastCommentAt;
+    private long companionCommentMinuteStart;
+    private int companionCommentCount;
+    private long companionLastHiAt;
+    private long companionHiMinuteStart;
+    private int companionHiCount;
+    private long companionLastPartialAt;
+    private String companionStartFrame;
+    private long companionStartFrameAt;
+    private ScreenWatcher screenWatcher;
+    private VoiceGate voiceGate;
+    private final WatchPolicy watchPolicy = new WatchPolicy();
+    private Button companionButton;
+    private int companionResumeSeq;
+    private int companionProactiveGen;
+    private OpenCodeClient.Cancel companionCancel;
 
     /** Silence after a partial result: stop and wait for the final full text. */
     private final Runnable autoSend = new Runnable() {
@@ -203,6 +248,15 @@ public final class AgentOverlay {
                     input.setText(text);
                     input.setSelection(text.length());
                 }
+                if (companionActive && text != null && !text.trim().isEmpty()) {
+                    long now = System.currentTimeMillis();
+                    if (companionStartFrame == null && screenWatcher != null) {
+                        companionStartFrame = screenWatcher.frameAtOrBefore(now);
+                        companionStartFrameAt = now;
+                    }
+                    companionLastPartialAt = now;
+                    if (screenWatcher != null) screenWatcher.setDiffPaused(true);
+                }
                 handler.removeCallbacks(autoSend);
                 handler.removeCallbacks(finalSend);
                 handler.removeCallbacks(voiceSendFallback);
@@ -211,12 +265,12 @@ public final class AgentOverlay {
                         pendingVoiceSend = false;
                         send();
                     } else if (voiceMode) {
-                        handler.postDelayed(finalSend, 450);
+                        handler.postDelayed(finalSend, companionActive ? 300 : 450);
                     }
                 } else if (voiceMode) {
                     // Wait long enough for a natural pause, not just a
                     // recognition gap in the middle of a sentence.
-                    handler.postDelayed(autoSend, 3000);
+                    handler.postDelayed(autoSend, companionActive ? 1500 : 3000);
                 }
                 Log.i(TAG, "ime result last=" + last + " text=" + text);
             } else if (ImeVoiceBridge.ACTION_ERROR.equals(action)) {
@@ -227,7 +281,13 @@ public final class AgentOverlay {
                 pendingVoiceSend = false;
                 onError("识别失败 (" + code + ")，请重试");
                 stopVoice();
-                WakeWordEngine.get(context).setPaused(false);
+                if (companionActive) {
+                    handler.postDelayed(new Runnable() {
+                        @Override public void run() { startCompanionListening(); }
+                    }, 1800);
+                } else {
+                    WakeWordEngine.get(context).setPaused(false);
+                }
             }
         }
     };
@@ -236,6 +296,11 @@ public final class AgentOverlay {
         this.context = context.getApplicationContext();
         this.wm = (WindowManager) this.context.getSystemService(Context.WINDOW_SERVICE);
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
+        sInstance = this;
+    }
+
+    public static AgentOverlay get() {
+        return sInstance;
     }
 
     public boolean isShowing() {
@@ -271,6 +336,12 @@ public final class AgentOverlay {
             wm.addView(root, lp);
             registerReceiver();
             WakeWordEngine.get(context).setPanelActive(true);
+            updateCompanionUi();
+            if (SettingsStore.companionEnabled(context) && !companionActive) {
+                handler.post(new Runnable() {
+                    @Override public void run() { enterCompanion(); }
+                });
+            }
         } catch (Throwable t) {
             Log.e(TAG, "add overlay failed", t);
             Toast.makeText(context, "悬浮窗创建失败: " + t, Toast.LENGTH_LONG).show();
@@ -279,6 +350,7 @@ public final class AgentOverlay {
     }
 
     public void hide() {
+        if (companionActive) exitCompanion(false);
         if (pendingCalls != null) {
             turnGeneration++;
             OpenCodeClient.Cancel c = currentCancel;
@@ -340,7 +412,11 @@ public final class AgentOverlay {
     public void startVoiceInput() {
         handler.post(new Runnable() {
             @Override public void run() {
-                if (input == null || sending || voiceMode) return;
+                if (input == null || sending || voiceMode) {
+                    Log.i(TAG, "start voice input skipped input=" + (input != null)
+                            + " sending=" + sending + " voiceMode=" + voiceMode);
+                    return;
+                }
                 Log.i(TAG, "start voice input (wake)");
                 startVoice();
             }
@@ -362,9 +438,10 @@ public final class AgentOverlay {
         handler.post(new Runnable() {
             @Override public void run() {
                 resetConversation();
-                WakeWordEngine.get(context).setPaused(false);
+                if (!companionActive) WakeWordEngine.get(context).setPaused(false);
                 if (messages != null) messages.removeAllViews();
                 streamingView = null;
+                if (companionActive) startCompanionListening();
             }
         });
     }
@@ -431,6 +508,10 @@ public final class AgentOverlay {
                 } catch (Throwable ignored) { }
             }
         }));
+        companionButton = iconButton("∞", new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleCompanion(); }
+        });
+        top.addView(companionButton);
         top.addView(iconButton("—", new View.OnClickListener() {
             @Override public void onClick(View v) { hide(); }
         }));
@@ -613,6 +694,10 @@ public final class AgentOverlay {
     // ---------------- voice ----------------
 
     private void startVoice() {
+        startVoice(true);
+    }
+
+    private void startVoice(boolean requestFocus) {
         if (input == null) return;
         WakeWordEngine.get(context).setPaused(true);
         TtsEngine.get(context).stop();
@@ -623,11 +708,11 @@ public final class AgentOverlay {
         voiceMode = true;
         input.setText("");
         input.setHint("正在听…");
-        requestVoiceFocus();
+        if (requestFocus) requestVoiceFocus(); else abandonVoiceFocus();
         handler.removeCallbacks(startVoiceBroadcast);
         handler.postDelayed(startVoiceBroadcast, 150);
         updateMicButton();
-        Log.i(TAG, "voice start (overlay)");
+        Log.i(TAG, "voice start (overlay) focus=" + requestFocus);
     }
 
     private void stopVoice() {
@@ -639,6 +724,27 @@ public final class AgentOverlay {
         abandonVoiceFocus();
         updateMicButton();
         if (input != null) input.setHint("点 🎤 说话");
+    }
+
+    /**
+     * Force-clear every voice/UI state. Safe when voiceMode was already false
+     * but the IME direct engine is still holding the microphone.
+     */
+    private void resetVoiceState() {
+        handler.removeCallbacks(autoSend);
+        handler.removeCallbacks(finalSend);
+        handler.removeCallbacks(startVoiceBroadcast);
+        handler.removeCallbacks(voiceSendFallback);
+        pendingVoiceSend = false;
+        voiceMode = false;
+        sendVoice(ImeVoiceBridge.ACTION_STOP, false);
+        abandonVoiceFocus();
+        if (input != null) {
+            input.setText("");
+            input.setHint("点 🎤 说话");
+        }
+        updateMicButton();
+        Log.i(TAG, "voice state reset");
     }
 
     /** Mic button doubles as a stop button while the agent is working. */
@@ -692,7 +798,10 @@ public final class AgentOverlay {
             streamingText = null;
         }
         updateMicButton();
-        if (resumeWake) WakeWordEngine.get(context).setPaused(false);
+        if (resumeWake) {
+            if (companionActive) startCompanionListening();
+            else WakeWordEngine.get(context).setPaused(false);
+        }
         if (active) {
             saveHistory();
             if (notifyUser && autoScroll) scrollToBottom();
@@ -702,10 +811,16 @@ public final class AgentOverlay {
 
     /** Mic button while sending: stop the task instead of starting voice. */
     private void onMicClicked() {
+        if (companionProactiveBusy) {
+            cancelCompanionProactive();
+            return;
+        }
         if (sending) {
             stopCurrentTurn(true, true);
         } else if (voiceMode) {
             finishVoiceAndSend();
+        } else if (companionActive) {
+            startCompanionListening();
         } else {
             startVoice();
         }
@@ -721,7 +836,8 @@ public final class AgentOverlay {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) {
             stopVoice();
-            WakeWordEngine.get(context).setPaused(false);
+            if (companionActive) startCompanionListening();
+            else WakeWordEngine.get(context).setPaused(false);
             return;
         }
         pendingVoiceSend = true;
@@ -784,21 +900,43 @@ public final class AgentOverlay {
         if (input == null) return;
         String text = input.getText().toString().trim();
         if (text.isEmpty() || sending) return;
+        if (handleCompanionCommand(text)) {
+            input.setText("");
+            return;
+        }
         WakeWordEngine.get(context).setPaused(true);
         handler.removeCallbacks(autoSend);
         handler.removeCallbacks(finalSend);
         handler.removeCallbacks(voiceSendFallback);
         pendingVoiceSend = false;
         if (voiceMode) stopVoice();
+        if (voiceGate != null) voiceGate.stop();
         TtsEngine.get(context).stop();
         input.setText("");
         autoScroll = true;
         Log.i(TAG, "send text=" + text);
 
+        if (companionActive) {
+            if (companionStartFrame != null) {
+                pendingImageBase64 = companionStartFrame;
+            } else if (screenWatcher != null) {
+                pendingImageBase64 = screenWatcher.frameAtOrBefore(System.currentTimeMillis());
+            }
+            pendingImageLabel = "这是用户开口时的画面（左眼，低分辨率）。"
+                    + "画面中可能包含助手自己的悬浮 UI，请忽略它，不要把它当作游戏/电影内容。";
+            companionStartFrame = null;
+            companionStartFrameAt = 0;
+            if (screenWatcher != null) {
+                screenWatcher.setCapturePaused(true);
+                screenWatcher.setDiffPaused(true);
+            }
+        }
+
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
             onError("请先在设置里填入 OpenCode Go API Key");
-            WakeWordEngine.get(context).setPaused(false);
+            if (companionActive) startCompanionListening();
+            else WakeWordEngine.get(context).setPaused(false);
             return;
         }
         addMessage("user", text);
@@ -809,17 +947,21 @@ public final class AgentOverlay {
     }
 
     private void runTurn(final int round) {
-        if (round > MAX_ROUNDS) {
+        int maxRounds = SettingsStore.maxToolRounds(context);
+        if ((maxRounds > 0 && round > maxRounds) || round > 1000) {
             setSending(false);
-            onError("工具调用次数过多，已停止");
-            WakeWordEngine.get(context).setPaused(false);
+            String limit = maxRounds > 0 ? String.valueOf(maxRounds) : "1000";
+            onError("工具调用次数过多（上限 " + limit + "），已停止");
+            if (companionActive) startCompanionListening();
+            else WakeWordEngine.get(context).setPaused(false);
             return;
         }
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
             setSending(false);
             onError("请先在设置里填入 API Key");
-            WakeWordEngine.get(context).setPaused(false);
+            if (companionActive) startCompanionListening();
+            else WakeWordEngine.get(context).setPaused(false);
             return;
         }
         final String model = SettingsStore.model(context);
@@ -832,21 +974,33 @@ public final class AgentOverlay {
 
         List<OpenCodeClient.Message> req = new ArrayList<OpenCodeClient.Message>();
         req.add(new OpenCodeClient.Message("system",
-                SettingsStore.systemPrompt(context) + SkillManager.prompt(context)));
-        req.add(new OpenCodeClient.Message("system", TOOLS_PROMPT));
-        req.add(new OpenCodeClient.Message("system", PICO_PROMPT));
+                SettingsStore.systemPrompt(context)
+                        + (companionActive ? "" : SkillManager.prompt(context))));
+        if (companionActive) {
+            req.add(new OpenCodeClient.Message("system", COMPANION_PROMPT));
+            if (SettingsStore.companionTools(context)) {
+                req.add(new OpenCodeClient.Message("system", TOOLS_PROMPT));
+                req.add(new OpenCodeClient.Message("system", PICO_PROMPT));
+            }
+        } else {
+            req.add(new OpenCodeClient.Message("system", TOOLS_PROMPT));
+            req.add(new OpenCodeClient.Message("system", PICO_PROMPT));
+        }
         req.add(new OpenCodeClient.Message("system", VOICE_PROMPT));
+        String fg = AgentTools.foregroundHint(context);
+        if (fg != null && !fg.isEmpty() && !"unknown".equals(fg)) {
+            req.add(new OpenCodeClient.Message("system",
+                    "当前前台/可见窗口（用于判断，不要重复打开已在画面里的应用）：" + fg));
+        }
         req.addAll(trimHistory());
 
-        // Attach the pending read_screen image to this request only. It is not
-        // in history and never persisted; cleared once the answer arrives.
+        // Attach the pending read_screen/companion image to this request only.
         if (pendingImageBase64 != null) {
             try {
                 JSONArray parts = new JSONArray();
                 JSONObject text = new JSONObject();
                 text.put("type", "text");
-                text.put("text", "这是当前屏幕截图（临时图像，已从磁盘删除）。"
-                        + "请阅读屏幕内容并回答用户的问题。");
+                text.put("text", pendingImageLabel);
                 parts.put(text);
                 JSONObject url = new JSONObject();
                 url.put("url", "data:image/jpeg;base64," + pendingImageBase64);
@@ -860,8 +1014,14 @@ public final class AgentOverlay {
             }
         }
 
+        List<OpenCodeClient.ToolDef> tools = new ArrayList<OpenCodeClient.ToolDef>();
+        if (!companionActive || SettingsStore.companionTools(context)) {
+            tools.addAll(AgentTools.definitions(context));
+        }
+        // Internal control tool is always available, even in chat-only mode.
+        tools.add(AgentTools.companionDefinition());
         OpenCodeClient.stream(key, model, req, sessionId,
-                AgentTools.definitions(context), SettingsStore.thinking(context),
+                tools, SettingsStore.thinking(context),
                 cancel,
                 new OpenCodeClient.Callback() {
                     @Override public void onDelta(final String piece) {
@@ -887,7 +1047,8 @@ public final class AgentOverlay {
                                     pendingImageBase64 = null;
                                     if (streamingView != null) streamingView.setText("");
                                     onError("请求失败: " + error.getMessage());
-                                    WakeWordEngine.get(context).setPaused(false);
+                                    if (companionActive) startCompanionListening();
+                                    else WakeWordEngine.get(context).setPaused(false);
                                     return;
                                 }
                                 if (calls != null && !calls.isEmpty()) {
@@ -933,7 +1094,11 @@ public final class AgentOverlay {
     private void onAnswer(String full) {
         // The screenshot has been read; drop the in-memory copy for privacy.
         pendingImageBase64 = null;
-        String answer = full == null ? "" : full.trim();
+        pendingImageLabel =
+                "这是当前屏幕截图（临时图像，已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
+        String cleaned = watchPolicy.parseAndStrip(full, context);
+        applyWatchPolicy();
+        String answer = cleaned == null ? "" : cleaned.trim();
         if (answer.isEmpty()) answer = "(空回复)";
         if (streamingView != null) streamingView.setText(answer);
         history.add(new OpenCodeClient.Message("assistant", answer));
@@ -941,7 +1106,7 @@ public final class AgentOverlay {
         currentCancel = null;
         awaitingCalls.clear();
         setSending(false);
-        WakeWordEngine.get(context).setPaused(false);
+        if (!companionActive) WakeWordEngine.get(context).setPaused(false);
         if (autoScroll) scrollToBottom();
         if (SettingsStore.ttsEnabled(context)) {
             String speakable = speakable(answer);
@@ -949,6 +1114,564 @@ public final class AgentOverlay {
                 TtsEngine.get(context).speak(speakable, SettingsStore.ttsRate(context));
             }
         }
+        if (companionActive) companionAfterAnswer();
+    }
+
+    // ---------------- companion mode ----------------
+
+    public boolean isCompanionActive() {
+        return companionActive;
+    }
+
+    /** Screen/VR sleep: pause companion without speaking. */
+    public void onScreenOff() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (!companionActive) return;
+                companionPaused = true;
+                companionResumeSeq++;
+                resetVoiceState();
+                TtsEngine.get(context).stop();
+                if (voiceGate != null) voiceGate.stop();
+                if (screenWatcher != null) {
+                    screenWatcher.setCapturePaused(true);
+                    screenWatcher.setDiffPaused(true);
+                }
+                WakeWordEngine.get(context).setPaused(false);
+                Log.i(TAG, "companion paused by screen off");
+            }
+        });
+    }
+
+    public void onScreenOn() {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (companionActive && companionPaused) {
+                    addMessage("assistant", "屏幕已亮，说“继续陪伴”恢复");
+                }
+            }
+        });
+    }
+
+    public void setCompanion(final boolean on) {
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (on) enterCompanion(); else exitCompanion(false);
+            }
+        });
+    }
+
+    /** Called by the internal companion_control tool (any thread). */
+    public String requestCompanionAction(final String action, final int seconds) {
+        final String a = action == null ? "" : action.trim().toLowerCase();
+        if (a.isEmpty()) return "ERROR: missing action";
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if ("enter".equals(a)) {
+                    if (!companionActive) enterCompanion();
+                } else if ("exit".equals(a)) {
+                    if (companionActive) exitCompanion(true, false);
+                } else if ("pause".equals(a)) {
+                    if (companionActive) pauseCompanion(true, false);
+                } else if ("resume".equals(a)) {
+                    if (companionActive) pauseCompanion(false, true);
+                } else if ("mute".equals(a)) {
+                    long until = seconds > 0
+                            ? System.currentTimeMillis() + seconds * 1000L
+                            : Long.MAX_VALUE / 2;
+                    applyMute(until, false);
+                } else if ("unmute".equals(a)) {
+                    applyMute(0, false);
+                }
+            }
+        });
+        return "OK: companion " + a;
+    }
+
+    private void toggleCompanion() {
+        if (companionActive) exitCompanion(false); else enterCompanion();
+    }
+
+    public void enterCompanion() {
+        if (companionActive) return;
+        if (!isShowing()) {
+            show();
+            if (!isShowing()) return;
+        }
+        companionActive = true;
+        companionPaused = false;
+        companionMuteUntil = 0;
+        companionStartFrame = null;
+        companionStartFrameAt = 0;
+        companionLastPartialAt = 0;
+        companionLastCommentAt = 0;
+        companionLastHiAt = 0;
+        companionCommentMinuteStart = 0;
+        companionHiMinuteStart = 0;
+        companionCommentCount = 0;
+        companionHiCount = 0;
+        companionResumeSeq++;
+        SettingsStore.setCompanionEnabled(context, true);
+        WakeWordEngine.get(context).setPaused(true);
+        if (screenWatcher == null) {
+            screenWatcher = new ScreenWatcher(context, new ScreenWatcher.Listener() {
+                @Override public void onLargeChange(final String low, final String high,
+                                                    final long at) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            handleCompanionChange(low, high, at);
+                        }
+                    });
+                }
+                @Override public void onUnavailable(final String reason) {
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            companionUnavailable(reason);
+                        }
+                    });
+                }
+            });
+        }
+        applyWatchPolicy();
+        screenWatcher.setCapturePaused(true);
+        screenWatcher.setDiffPaused(true);
+        screenWatcher.start();
+        updateCompanionUi();
+        addMessage("assistant", "陪伴模式已开启");
+        if (!sending && SettingsStore.ttsEnabled(context)) {
+            TtsEngine.get(context).speak("好，我陪你。", SettingsStore.ttsRate(context));
+        }
+        Log.i(TAG, "companion entered");
+        companionAfterAnswer();
+    }
+
+    private void exitCompanion(boolean keepTts) {
+        exitCompanion(keepTts, true);
+    }
+
+    private void exitCompanion(boolean keepTts, boolean cancelTurn) {
+        if (!companionActive) return;
+        companionActive = false;
+        companionPaused = false;
+        companionProactiveBusy = false;
+        companionResumeSeq++;
+        companionProactiveGen++;
+        if (cancelTurn) {
+            turnGeneration++;
+            if (currentCancel != null) {
+                currentCancel.cancel();
+                currentCancel = null;
+            }
+            pendingCalls = null;
+            awaitingCalls.clear();
+            hideConfirm();
+            sending = false;
+            streamingView = null;
+            streamingText = null;
+        }
+        SettingsStore.setCompanionEnabled(context, false);
+        if (companionCancel != null) {
+            companionCancel.cancel();
+            companionCancel = null;
+        }
+        resetVoiceState();
+        if (!keepTts) TtsEngine.get(context).stop();
+        if (voiceGate != null) {
+            voiceGate.stop();
+            voiceGate = null;
+        }
+        if (screenWatcher != null) {
+            screenWatcher.stop();
+            screenWatcher = null;
+        }
+        companionStartFrame = null;
+        pendingImageBase64 = null;
+        pendingImageLabel =
+                "这是当前屏幕截图（临时图像，已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
+        updateCompanionUi();
+        addMessage("assistant", "陪伴模式已退出");
+        WakeWordEngine.get(context).restart();
+        Log.i(TAG, "companion exited cancelTurn=" + cancelTurn);
+    }
+
+    private void pauseCompanion(boolean pause) {
+        pauseCompanion(pause, true);
+    }
+
+    private void pauseCompanion(boolean pause, boolean announce) {
+        if (!companionActive) return;
+        companionPaused = pause;
+        companionResumeSeq++;
+        if (pause) {
+            resetVoiceState();
+            TtsEngine.get(context).stop();
+            if (voiceGate != null) voiceGate.stop();
+            if (screenWatcher != null) {
+                screenWatcher.setCapturePaused(true);
+                screenWatcher.setDiffPaused(true);
+            }
+            WakeWordEngine.get(context).setPaused(false);
+            addMessage("assistant", "陪伴模式已暂停");
+            if (announce && SettingsStore.ttsEnabled(context)) {
+                TtsEngine.get(context).speak("好，先暂停。", SettingsStore.ttsRate(context));
+            }
+        } else {
+            WakeWordEngine.get(context).setPaused(true);
+            if (screenWatcher != null) {
+                screenWatcher.setCapturePaused(false);
+                screenWatcher.setDiffPaused(false);
+            }
+            addMessage("assistant", "陪伴模式已继续");
+            startCompanionListening();
+        }
+    }
+
+    private void startCompanionListening() {
+        if (!companionActive || companionPaused || sending || voiceMode) return;
+        if (TtsEngine.get(context).isSpeaking()) {
+            handler.postDelayed(new Runnable() {
+                @Override public void run() { startCompanionListening(); }
+            }, 300);
+            return;
+        }
+        if (screenWatcher != null) {
+            screenWatcher.setCapturePaused(false);
+            screenWatcher.setDiffPaused(false);
+        }
+        companionStartFrame = null;
+        companionStartFrameAt = 0;
+        companionLastPartialAt = 0;
+        if (SettingsStore.companionSaver(context)) {
+            if (voiceGate == null) {
+                voiceGate = new VoiceGate(context, new VoiceGate.Listener() {
+                    @Override public void onSpeechStart() {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (!companionActive || companionPaused || voiceMode || sending) return;
+                                if (voiceGate != null) voiceGate.stop();
+                                startVoice(false);
+                            }
+                        });
+                    }
+                });
+            }
+            voiceGate.start();
+        } else {
+            startVoice(false);
+        }
+    }
+
+    private void companionAfterAnswer() {
+        if (!companionActive || companionPaused) return;
+        final int seq = ++companionResumeSeq;
+        Runnable poll = new Runnable() {
+            @Override public void run() {
+                if (seq != companionResumeSeq) return;
+                if (!companionActive || companionPaused) return;
+                if (sending || companionProactiveBusy
+                        || TtsEngine.get(context).isSpeaking()) {
+                    handler.postDelayed(this, 300);
+                    return;
+                }
+                startCompanionListening();
+            }
+        };
+        handler.postDelayed(poll, 250);
+    }
+
+    private void applyWatchPolicy() {
+        if (screenWatcher == null) return;
+        float min = SettingsStore.companionCheckMin(context);
+        float max = SettingsStore.companionCheckMax(context);
+        float fps = watchPolicy.checkFps;
+        if (fps < min) fps = min;
+        if (fps > max) fps = max;
+        screenWatcher.setPolicy(fps,
+                SettingsStore.companionSensitivity(context),
+                SettingsStore.companionQuality(context));
+    }
+
+    private void updateCompanionUi() {
+        if (companionButton != null) {
+            companionButton.setTextColor(companionActive ? COLOR_ACCENT_LIGHT : COLOR_TEXT2);
+        }
+    }
+
+    private void handleCompanionChange(String low, String high, long at) {
+        if (!companionActive || companionPaused || companionProactiveBusy) return;
+        if (!SettingsStore.companionProactive(context)) return;
+        long now = System.currentTimeMillis();
+        if (now < companionMuteUntil) return;
+        if (sending || TtsEngine.get(context).isSpeaking()) return;
+        if (voiceMode && now - companionLastPartialAt < 2000) return;
+        long gap = Math.max(watchPolicy.commentGapMs,
+                SettingsStore.companionCommentMinSec(context) * 1000L);
+        if (now - companionLastCommentAt < gap) return;
+        resetMinuteCounters(now);
+        if (companionCommentCount >= SettingsStore.companionCommentsPerMin(context)) return;
+
+        boolean useHigh = high != null
+                && now - companionLastHiAt >= Math.max(watchPolicy.hiGapMs,
+                SettingsStore.companionHiGapSec(context) * 1000L);
+        if (useHigh && companionHiCount >= SettingsStore.companionHiPerMin(context)) {
+            useHigh = false;
+        }
+        String image = useHigh ? high : low;
+        if (image == null) return;
+        if (useHigh) {
+            companionLastHiAt = now;
+            companionHiCount++;
+        }
+        companionLastCommentAt = now;
+        if (voiceMode) stopVoice();
+        if (screenWatcher != null) {
+            screenWatcher.setCapturePaused(true);
+            screenWatcher.setDiffPaused(true);
+        }
+        runCompanionProactive(image, useHigh);
+    }
+
+    private void resetMinuteCounters(long now) {
+        if (now - companionCommentMinuteStart >= 60000) {
+            companionCommentMinuteStart = now;
+            companionCommentCount = 0;
+        }
+        if (now - companionHiMinuteStart >= 60000) {
+            companionHiMinuteStart = now;
+            companionHiCount = 0;
+        }
+    }
+
+    private void runCompanionProactive(String imageB64, boolean highDetail) {
+        final String key = SettingsStore.apiKey(context);
+        if (key.isEmpty()) {
+            startCompanionListening();
+            return;
+        }
+        companionProactiveBusy = true;
+        final int gen = ++companionProactiveGen;
+        OpenCodeClient.Cancel cancel = new OpenCodeClient.Cancel();
+        companionCancel = cancel;
+        List<OpenCodeClient.Message> req = new ArrayList<OpenCodeClient.Message>();
+        req.add(new OpenCodeClient.Message("system",
+                SettingsStore.systemPrompt(context) + COMPANION_PROMPT
+                        + PROACTIVE_PROMPT));
+        req.addAll(trimHistory());
+        try {
+            JSONArray parts = new JSONArray();
+            JSONObject text = new JSONObject();
+            text.put("type", "text");
+            text.put("text", (highDetail ? "这是刚刚发生明显变化的画面（高清，左眼）。"
+                    : "这是刚刚发生明显变化的画面（低清，左眼）。")
+                    + "画面中可能包含助手自己的悬浮 UI，请忽略它。");
+            parts.put(text);
+            JSONObject url = new JSONObject();
+            url.put("url", "data:image/jpeg;base64," + imageB64);
+            JSONObject image = new JSONObject();
+            image.put("type", "image_url");
+            image.put("image_url", url);
+            parts.put(image);
+            req.add(new OpenCodeClient.Message("user", parts));
+        } catch (Throwable t) {
+            Log.e(TAG, "proactive image failed", t);
+            companionProactiveBusy = false;
+            startCompanionListening();
+            return;
+        }
+        final int proactiveGen = gen;
+        OpenCodeClient.stream(key, SettingsStore.model(context), req, sessionId,
+                null, SettingsStore.thinking(context), cancel,
+                new OpenCodeClient.Callback() {
+                    @Override public void onDelta(String piece) { }
+                    @Override public void onDone(final String full,
+                                                 final List<OpenCodeClient.ToolCall> calls,
+                                                 final Throwable error) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (proactiveGen != companionProactiveGen) return;
+                                companionProactiveBusy = false;
+                                companionCancel = null;
+                                if (error != null) {
+                                    Log.w(TAG, "proactive failed: " + error.getMessage());
+                                    startCompanionListening();
+                                    return;
+                                }
+                                String cleaned = watchPolicy.parseAndStrip(full, context);
+                                applyWatchPolicy();
+                                String comment = cleaned == null ? "" : cleaned.trim();
+                                if (comment.isEmpty()
+                                        || "SILENT".equalsIgnoreCase(comment)
+                                        || comment.startsWith("SILENT")) {
+                                    startCompanionListening();
+                                    return;
+                                }
+                                long now = System.currentTimeMillis();
+                                resetMinuteCounters(now);
+                                companionCommentCount++;
+                                companionLastCommentAt = now;
+                                addMessage("assistant", comment);
+                                history.add(new OpenCodeClient.Message("assistant", comment));
+                                saveHistory();
+                                if (SettingsStore.ttsEnabled(context)) {
+                                    String speakable = speakable(comment);
+                                    if (!speakable.isEmpty()) {
+                                        TtsEngine.get(context).speak(speakable,
+                                                SettingsStore.ttsRate(context));
+                                    }
+                                }
+                                companionAfterAnswer();
+                            }
+                        });
+                    }
+                });
+    }
+
+    private void cancelCompanionProactive() {
+        companionProactiveGen++;
+        if (companionCancel != null) {
+            companionCancel.cancel();
+            companionCancel = null;
+        }
+        companionProactiveBusy = false;
+        startCompanionListening();
+    }
+
+    private void companionUnavailable(String reason) {
+        if (!companionActive) return;
+        String msg = "当前画面受保护或无法获取（" + reason + "），陪伴模式已退出";
+        addMessage("assistant", "⚠️ " + msg);
+        if (SettingsStore.ttsEnabled(context)) {
+            TtsEngine.get(context).speak(msg, SettingsStore.ttsRate(context));
+        }
+        exitCompanion(true);
+    }
+
+    private boolean handleCompanionCommand(String text) {
+        String t = normalizeCommand(text);
+        if (t.isEmpty()) return false;
+        if (!companionActive) {
+            if (containsAny(t, "陪我聊天", "进入陪伴模式", "开始陪伴", "陪伴模式")) {
+                enterCompanion();
+                return true;
+            }
+            return false;
+        }
+        if (containsAny(t, "退出陪伴", "结束陪伴", "不聊了", "退出陪伴模式")) {
+            exitCompanion(false);
+            return true;
+        }
+        if (containsAny(t, "继续陪伴", "恢复陪伴")) {
+            pauseCompanion(false);
+            return true;
+        }
+        if (containsAny(t, "暂停陪伴", "先别听")) {
+            pauseCompanion(true);
+            return true;
+        }
+        long until = parseMuteCommand(t);
+        if (until != Long.MIN_VALUE) {
+            applyMute(until);
+            return true;
+        }
+        return false;
+    }
+
+    private void applyMute(long until) {
+        applyMute(until, true);
+    }
+
+    private void applyMute(long until, boolean announce) {
+        companionMuteUntil = until;
+        String msg;
+        if (until == 0) {
+            msg = "好，恢复主动吐槽";
+        } else if (until >= Long.MAX_VALUE / 4) {
+            msg = "好，我不主动吐槽了";
+        } else {
+            long sec = Math.max(1, (until - System.currentTimeMillis()) / 1000);
+            msg = "好，安静 " + (sec >= 60 ? (sec / 60) + " 分钟" : sec + " 秒");
+        }
+        addMessage("assistant", msg);
+        if (announce && SettingsStore.ttsEnabled(context)) {
+            TtsEngine.get(context).speak(msg, SettingsStore.ttsRate(context));
+        }
+        if (announce) companionAfterAnswer();
+    }
+
+    private static String normalizeCommand(String text) {
+        if (text == null) return "";
+        return text.replaceAll("[\\s，。！？、,.!?;；:：]", "");
+    }
+
+    private static boolean containsAny(String text, String... keys) {
+        for (String k : keys) if (text.contains(k)) return true;
+        return false;
+    }
+
+    /** Returns ms timestamp, 0 for unmute, Long.MIN_VALUE if not a mute command. */
+    private static long parseMuteCommand(String text) {
+        String t = normalizeCommand(text);
+        if (containsAny(t, "可以吐槽", "恢复吐槽", "继续吐槽", "别静音")) return 0;
+        long sec = parseDurationSeconds(t);
+        boolean mute = containsAny(t, "别吐槽", "安静", "闭嘴")
+                || (t.contains("静音") && sec > 0);
+        if (!mute) return Long.MIN_VALUE;
+        if (sec <= 0) return Long.MAX_VALUE / 2;
+        return System.currentTimeMillis() + sec * 1000L;
+    }
+
+    private static long parseDurationSeconds(String text) {
+        Matcher m = Pattern.compile("(\\d+)(小时|分钟|分|秒)").matcher(text);
+        if (m.find()) {
+            long n = Long.parseLong(m.group(1));
+            String unit = m.group(2);
+            if ("小时".equals(unit)) return n * 3600;
+            if ("秒".equals(unit)) return n;
+            return n * 60;
+        }
+        Matcher cm = Pattern.compile("([一二两三四五六七八九十]+)(小时|分钟|分|秒)").matcher(text);
+        if (cm.find()) {
+            long n = chineseNumber(cm.group(1));
+            String unit = cm.group(2);
+            if ("小时".equals(unit)) return n * 3600;
+            if ("秒".equals(unit)) return n;
+            return n * 60;
+        }
+        return 0;
+    }
+
+    private static int chineseNumber(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        if (s.contains("十")) {
+            String[] p = s.split("十");
+            int tens = p.length == 0 || p[0].isEmpty() ? 1 : digit(p[0].charAt(0));
+            int ones = p.length > 1 && !p[1].isEmpty() ? digit(p[1].charAt(0)) : 0;
+            return tens * 10 + ones;
+        }
+        return digit(s.charAt(0));
+    }
+
+    private static int digit(char c) {
+        switch (c) {
+            case '一': return 1;
+            case '二': case '两': return 2;
+            case '三': return 3;
+            case '四': return 4;
+            case '五': return 5;
+            case '六': return 6;
+            case '七': return 7;
+            case '八': return 8;
+            case '九': return 9;
+            default: return 0;
+        }
+    }
+
+    private static String toolSignature(List<OpenCodeClient.ToolCall> calls) {
+        StringBuilder sb = new StringBuilder();
+        for (OpenCodeClient.ToolCall c : calls) {
+            sb.append(c.name).append('|').append(c.args()).append(';');
+        }
+        return sb.toString();
     }
 
     private void showConfirm(List<OpenCodeClient.ToolCall> calls) {

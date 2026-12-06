@@ -55,6 +55,20 @@ public class MainActivity extends Activity {
     private CheckBox wakeBox;
     private EditText wakeField;
     private TextView wakeStatus;
+    private CheckBox companionBox;
+    private CheckBox proactiveBox;
+    private CheckBox companionToolsBox;
+    private CheckBox saverBox;
+    private EditText checkMinField;
+    private EditText checkMaxField;
+    private EditText sensField;
+    private EditText qualityField;
+    private EditText hiGapField;
+    private EditText hiPerMinField;
+    private EditText commentMinField;
+    private EditText commentMaxField;
+    private EditText commentRateField;
+    private Spinner toolRoundsSpinner;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -219,6 +233,33 @@ public class MainActivity extends Activity {
         updateRate.run();
         voice.addView(rateBar);
 
+        final TextView volumeLabel = new TextView(this);
+        volumeLabel.setTextColor(COLOR_TEXT2);
+        volumeLabel.setTextSize(12);
+        volumeLabel.setPadding(0, dp(8), 0, dp(2));
+        voice.addView(volumeLabel);
+        SeekBar volumeBar = new SeekBar(this);
+        volumeBar.setMax(100);
+        volumeBar.setProgress(Math.round(SettingsStore.ttsVolume(this) * 100));
+        volumeBar.setProgressTintList(ColorStateList.valueOf(COLOR_ACCENT));
+        volumeBar.setThumbTintList(ColorStateList.valueOf(COLOR_ACCENT_LIGHT));
+        final Runnable updateVolume = new Runnable() {
+            @Override public void run() {
+                float volume = volumeBar.getProgress() / 100f;
+                SettingsStore.setTtsVolume(MainActivity.this, volume);
+                volumeLabel.setText("音量：" + Math.round(volume * 100) + "%");
+            }
+        };
+        volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                updateVolume.run();
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
+            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+        });
+        updateVolume.run();
+        voice.addView(volumeBar);
+
         ttsInfo = new TextView(this);
         ttsInfo.setTextColor(COLOR_TEXT2);
         ttsInfo.setTextSize(12);
@@ -281,6 +322,70 @@ public class MainActivity extends Activity {
                 + "仅支持中文/拼音，英文按字母识别。"));
         root.addView(wake);
 
+        // ---- Companion ----
+        LinearLayout comp = card();
+        comp.addView(section("陪伴模式（持续激活）"));
+        companionBox = new CheckBox(this);
+        companionBox.setText("开启陪伴模式");
+        companionBox.setTextColor(COLOR_TEXT);
+        companionBox.setTextSize(14);
+        companionBox.setChecked(SettingsStore.companionEnabled(this));
+        comp.addView(companionBox);
+
+        proactiveBox = new CheckBox(this);
+        proactiveBox.setText("允许主动吐槽");
+        proactiveBox.setTextColor(COLOR_TEXT);
+        proactiveBox.setTextSize(14);
+        proactiveBox.setChecked(SettingsStore.companionProactive(this));
+        comp.addView(proactiveBox);
+
+        companionToolsBox = new CheckBox(this);
+        companionToolsBox.setText("陪伴模式允许工具调用");
+        companionToolsBox.setTextColor(COLOR_TEXT);
+        companionToolsBox.setTextSize(14);
+        companionToolsBox.setChecked(SettingsStore.companionTools(this));
+        comp.addView(companionToolsBox);
+
+        saverBox = new CheckBox(this);
+        saverBox.setText("省流模式（VAD 触发 ASR）");
+        saverBox.setTextColor(COLOR_TEXT);
+        saverBox.setTextSize(14);
+        saverBox.setChecked(SettingsStore.companionSaver(this));
+        comp.addView(saverBox);
+
+        comp.addView(label("检测频率下限 / 上限（fps，0.05–1）"));
+        checkMinField = numField(String.valueOf(SettingsStore.companionCheckMin(this)));
+        checkMaxField = numField(String.valueOf(SettingsStore.companionCheckMax(this)));
+        comp.addView(pairRow(checkMinField, checkMaxField));
+
+        comp.addView(label("变化灵敏度（0.05–0.95）"));
+        sensField = numField(String.valueOf(SettingsStore.companionSensitivity(this)));
+        comp.addView(sensField);
+
+        comp.addView(label("画面质量宽度（480–1600）"));
+        qualityField = numField(String.valueOf(SettingsStore.companionQuality(this)));
+        comp.addView(qualityField);
+
+        comp.addView(label("高清帧最小间隔（秒，3–30）"));
+        hiGapField = numField(String.valueOf(SettingsStore.companionHiGapSec(this)));
+        comp.addView(hiGapField);
+
+        comp.addView(label("高清帧每分钟上限（1–60）"));
+        hiPerMinField = numField(String.valueOf(SettingsStore.companionHiPerMin(this)));
+        comp.addView(hiPerMinField);
+
+        comp.addView(label("吐槽最短 / 最长间隔（秒，5–600）"));
+        commentMinField = numField(String.valueOf(SettingsStore.companionCommentMinSec(this)));
+        commentMaxField = numField(String.valueOf(SettingsStore.companionCommentMaxSec(this)));
+        comp.addView(pairRow(commentMinField, commentMaxField));
+
+        comp.addView(label("每分钟吐槽上限（1–6）"));
+        commentRateField = numField(String.valueOf(SettingsStore.companionCommentsPerMin(this)));
+        comp.addView(commentRateField);
+
+        comp.addView(label("临时静音用语音控制，例如“安静 2 分钟”或“可以吐槽了”。"));
+        root.addView(comp);
+
         // ---- Agent ----
         LinearLayout agent = card();
         agent.addView(section("助手"));
@@ -292,6 +397,38 @@ public class MainActivity extends Activity {
         promptField.setMaxLines(6);
         promptField.setGravity(Gravity.TOP | Gravity.START);
         agent.addView(promptField);
+
+        agent.addView(label("普通模式工具调用轮数"));
+        toolRoundsSpinner = new Spinner(this);
+        final String[] roundLabels = {"10", "20", "50", "100", "不限"};
+        final int[] roundValues = {10, 20, 50, 100, 0};
+        ArrayAdapter<String> roundAdapter = new ArrayAdapter<String>(this,
+                android.R.layout.simple_spinner_item, roundLabels) {
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getView(position, convertView, parent);
+                tv.setTextColor(COLOR_TEXT);
+                tv.setTextSize(14);
+                return tv;
+            }
+            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                TextView tv = (TextView) super.getDropDownView(position, convertView, parent);
+                tv.setTextColor(COLOR_TEXT);
+                tv.setTextSize(14);
+                tv.setBackgroundColor(COLOR_CARD);
+                tv.setPadding(dp(12), dp(8), dp(12), dp(8));
+                return tv;
+            }
+        };
+        roundAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        toolRoundsSpinner.setAdapter(roundAdapter);
+        toolRoundsSpinner.setBackgroundColor(COLOR_FIELD);
+        int currentRounds = SettingsStore.maxToolRounds(this);
+        int roundIndex = 1;
+        for (int i = 0; i < roundValues.length; i++) {
+            if (roundValues[i] == currentRounds) { roundIndex = i; break; }
+        }
+        toolRoundsSpinner.setSelection(roundIndex);
+        agent.addView(toolRoundsSpinner);
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -419,13 +556,86 @@ public class MainActivity extends Activity {
     }
 
     private void save() {
+        boolean oldCompanion = SettingsStore.companionEnabled(this);
         SettingsStore.setApiKey(this, keyField.getText().toString());
         String model = modelField.getText().toString().trim();
         SettingsStore.setModel(this, model);
         SettingsStore.setSystemPrompt(this, promptField.getText().toString().trim());
         SettingsStore.setTtsEnabled(this, ttsBox.isChecked());
         applyWake(false);
+
+        SettingsStore.setCompanionProactive(this, proactiveBox.isChecked());
+        SettingsStore.setCompanionTools(this, companionToolsBox.isChecked());
+        SettingsStore.setCompanionSaver(this, saverBox.isChecked());
+        SettingsStore.setCompanionCheckRange(this,
+                readFloat(checkMinField, 0.1f, 0.05f, 1f),
+                readFloat(checkMaxField, 1f, 0.05f, 1f));
+        SettingsStore.setCompanionSensitivity(this,
+                readFloat(sensField, 0.5f, 0.05f, 0.95f));
+        SettingsStore.setCompanionQuality(this,
+                readInt(qualityField, 960, 480, 1600));
+        SettingsStore.setCompanionHiGapSec(this,
+                readInt(hiGapField, 5, 3, 30));
+        SettingsStore.setCompanionHiPerMin(this,
+                readInt(hiPerMinField, 12, 1, 60));
+        SettingsStore.setCompanionCommentRange(this,
+                readInt(commentMinField, 10, 5, 600),
+                readInt(commentMaxField, 120, 5, 600));
+        SettingsStore.setCompanionCommentsPerMin(this,
+                readInt(commentRateField, 2, 1, 6));
+        int[] roundValues = {10, 20, 50, 100, 0};
+        int rp = toolRoundsSpinner == null ? 1 : toolRoundsSpinner.getSelectedItemPosition();
+        if (rp < 0 || rp >= roundValues.length) rp = 1;
+        SettingsStore.setMaxToolRounds(this, roundValues[rp]);
+
+        boolean newCompanion = companionBox.isChecked();
+        SettingsStore.setCompanionEnabled(this, newCompanion);
+        if (oldCompanion != newCompanion) {
+            Intent svc = new Intent(this, AgentService.class);
+            svc.setAction(AgentService.ACTION_COMPANION);
+            svc.putExtra("enabled", newCompanion);
+            startForegroundService(svc);
+        }
         Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+    }
+
+    private EditText numField(String value) {
+        EditText e = field("");
+        e.setText(value);
+        e.setSingleLine(true);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        return e;
+    }
+
+    private LinearLayout pairRow(EditText a, EditText b) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.addView(a, weight());
+        r.addView(b, weight());
+        return r;
+    }
+
+    private static float readFloat(EditText e, float def, float lo, float hi) {
+        try {
+            float v = Float.parseFloat(e.getText().toString().trim());
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            return v;
+        } catch (Throwable t) {
+            return def;
+        }
+    }
+
+    private static int readInt(EditText e, int def, int lo, int hi) {
+        try {
+            int v = Integer.parseInt(e.getText().toString().trim());
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            return v;
+        } catch (Throwable t) {
+            return def;
+        }
     }
 
     private boolean hasMic() {
@@ -499,6 +709,7 @@ public class MainActivity extends Activity {
         status.setText("模型: " + SettingsStore.model(this)
                 + "  ·  思考 " + SettingsStore.thinkingLabel(this)
                 + "  ·  TTS " + (system ? "讯飞" : "离线")
+                + "  ·  陪伴 " + (SettingsStore.companionEnabled(this) ? "开" : "关")
                 + (SettingsStore.apiKey(this).isEmpty() ? "  ·  未设置 Key" : "  ·  Key 已设置"));
         if (ttsInfo != null) {
             ttsInfo.setText("引擎：" + (system

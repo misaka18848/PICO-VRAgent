@@ -27,6 +27,7 @@ public class AgentService extends Service {
     public static final String ACTION_CLEAR = "com.picoxr.vragent.CLEAR";
     public static final String ACTION_WAKE_RELOAD = "com.picoxr.vragent.WAKE_RELOAD";
     public static final String ACTION_WAKE_TEST = "com.picoxr.vragent.WAKE_TEST";
+    public static final String ACTION_COMPANION = "com.picoxr.vragent.COMPANION";
 
     private AgentOverlay overlay;
     private WakeWordEngine wake;
@@ -38,9 +39,11 @@ public class AgentService extends Service {
             String action = intent == null ? null : intent.getAction();
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
                 if (wake != null) wake.setScreenOn(false);
+                if (overlay != null) overlay.onScreenOff();
             } else if (Intent.ACTION_SCREEN_ON.equals(action)
                     || Intent.ACTION_USER_PRESENT.equals(action)) {
                 if (wake != null) wake.setScreenOn(true);
+                if (overlay != null) overlay.onScreenOn();
             }
         }
     };
@@ -109,6 +112,9 @@ public class AgentService extends Service {
             if (wake != null) wake.reload();
         } else if (ACTION_WAKE_TEST.equals(action)) {
             wakeUp("test");
+        } else if (ACTION_COMPANION.equals(action)) {
+            overlay.show();
+            overlay.setCompanion(intent.getBooleanExtra("enabled", true));
         } else {
             overlay.show();
         }
