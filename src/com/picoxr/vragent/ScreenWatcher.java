@@ -175,7 +175,8 @@ public final class ScreenWatcher {
                     if (blackCount >= 3) {
                         Log.w(TAG, "screen appears black/secure -> unavailable");
                         running = false;
-                        if (listener != null) listener.onUnavailable("画面受保护或全黑");
+                        if (listener != null) listener.onUnavailable(
+                                Lang.t(context, "画面受保护或全黑", "screen protected or all black"));
                         recycle(low, high, src, full, cropped);
                         break;
                     }

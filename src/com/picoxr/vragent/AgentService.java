@@ -58,7 +58,7 @@ public class AgentService extends Service {
         }
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("VR Agent")
-                .setContentText("悬浮助手运行中")
+                .setContentText(Lang.t(this, "悬浮助手运行中", "Floating assistant running"))
                 .setSmallIcon(android.R.drawable.ic_menu_compass)
                 .build();
         startForeground(1, n);

@@ -12,6 +12,7 @@ PICO 4 上的 2D 悬浮 Agent：
 - TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底，音量 0–100% 可调；
 - 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
 - 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
+- 设置页/悬浮窗 UI 自动跟随系统语言（中文 / English）；
 - 工具/危险操作二次确认。
 
 ## 悬浮窗里的语音是怎么工作的
@@ -116,6 +117,7 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | TTS 音量 0–100%（系统/离线引擎） | ✅ |
 | 工具调用轮数可配置（可“不限”） | ✅ |
 | 流式输出自动滚动跟随 | ✅ |
+| UI 中/英自动跟随系统语言 | ✅ |
 | TTS（中英混合，讯飞引擎） | ✅ |
 | TTS 兜底（sherpa-onnx） | ✅ |
 | OpenCode Go 流式对话 + 工具调用 | ✅ |
@@ -210,6 +212,7 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 - 回复流式输出时自动跟随到底部；按 ▲ 可暂停跟随回看历史，按 ▼ 回到最新。
 - 设置页底部有固定的「保存全部设置」按钮，滚动到哪里都能直接保存；
   唤醒词卡片里的「应用唤醒词」只立即应用唤醒词。
+- UI 跟随系统语言：中文系统显示中文，其他语言显示英文；唤醒词本身仍为中文。
 - 模型收到的请求里附带语音输入说明：识别文本可能有同音字、错别字、
   漏字或断句错误，请结合上下文推断真实意图。
 - 回复流式显示，结束后 TTS 朗读；默认语速 1.2x，设置页有 0.5x–2.0x 语速滑杆和
@@ -352,7 +355,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.3.0`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.3.1`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 

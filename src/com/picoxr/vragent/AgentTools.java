@@ -298,7 +298,9 @@ public final class AgentTools {
         String pkg = resolvePackage(ctx, query);
         if (pkg == null) return "ERROR: app not found: " + query + "\n" + suggest(ctx, query);
         if (isAppOpen(ctx, pkg)) {
-            return "OK: " + pkg + " 已经在运行/窗口可见，未重复启动";
+            return "OK: " + pkg + Lang.t(ctx,
+                    " 已经在运行/窗口可见，未重复启动",
+                    " already running/visible; not relaunched");
         }
         PackageManager pm = ctx.getPackageManager();
         Intent launch = pm.getLaunchIntentForPackage(pkg);

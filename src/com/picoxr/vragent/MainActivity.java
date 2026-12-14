@@ -95,7 +95,8 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("OpenCode Go · PICO 4 悬浮助手");
+        subtitle.setText(t("OpenCode Go · PICO 4 悬浮助手",
+                "OpenCode Go · PICO 4 floating assistant"));
         subtitle.setTextColor(COLOR_ACCENT_LIGHT);
         subtitle.setTextSize(12);
         subtitle.setPadding(0, dp(2), 0, dp(10));
@@ -109,7 +110,7 @@ public class MainActivity extends Activity {
 
         // ---- Connection ----
         LinearLayout conn = card();
-        conn.addView(section("连接"));
+        conn.addView(section(t("连接", "Connection")));
         conn.addView(label("OpenCode Go API Key"));
         keyField = field("sk-...");
         keyField.setText(SettingsStore.apiKey(this));
@@ -118,7 +119,7 @@ public class MainActivity extends Activity {
                 | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         conn.addView(keyField);
 
-        conn.addView(label("模型"));
+        conn.addView(label(t("模型", "Model")));
         modelSpinner = new Spinner(this);
         final ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
                 android.R.layout.simple_spinner_item, SettingsStore.MODELS) {
@@ -144,7 +145,7 @@ public class MainActivity extends Activity {
         modelSpinner.setSelection(idx >= 0 ? idx : 0);
         conn.addView(modelSpinner);
 
-        conn.addView(label("自定义模型 ID（可留空）"));
+        conn.addView(label(t("自定义模型 ID（可留空）", "Custom model ID (optional)")));
         modelField = field(SettingsStore.DEFAULT_MODEL);
         modelField.setText(SettingsStore.model(this));
         modelField.setSingleLine(true);
@@ -158,10 +159,10 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
 
-        conn.addView(label("思考强度"));
+        conn.addView(label(t("思考强度", "Thinking effort")));
         thinkingSpinner = new Spinner(this);
         ArrayAdapter<String> thinkAdapter = new ArrayAdapter<String>(this,
-                android.R.layout.simple_spinner_item, SettingsStore.THINKING_LABELS) {
+                android.R.layout.simple_spinner_item, SettingsStore.thinkingLabels(this)) {
             @Override public View getView(int position, View convertView, ViewGroup parent) {
                 TextView tv = (TextView) super.getView(position, convertView, parent);
                 tv.setTextColor(COLOR_TEXT);
@@ -193,14 +194,15 @@ public class MainActivity extends Activity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
         });
         conn.addView(thinkingSpinner);
-        conn.addView(label("默认=不发送 reasoning_effort；低/高/最高 = low/high/max"));
+        conn.addView(label(t("默认=不发送 reasoning_effort；低/高/最高 = low/high/max",
+                "Default = omit reasoning_effort; Low/High/Max = low/high/max")));
         root.addView(conn);
 
         // ---- Voice ----
         LinearLayout voice = card();
-        voice.addView(section("语音"));
+        voice.addView(section(t("语音", "Voice")));
         ttsBox = new CheckBox(this);
-        ttsBox.setText("TTS 朗读回复（中英混合）");
+        ttsBox.setText(t("TTS 朗读回复（中英混合）", "Read replies with TTS (Chinese + English)"));
         ttsBox.setTextColor(COLOR_TEXT);
         ttsBox.setTextSize(14);
         ttsBox.setChecked(SettingsStore.ttsEnabled(this));
@@ -220,7 +222,7 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 float rate = 0.5f + rateBar.getProgress() / 100f;
                 SettingsStore.setTtsRate(MainActivity.this, rate);
-                rateLabel.setText("语速：" + Math.round(rate * 100) + "%");
+                rateLabel.setText(t("语速：", "Speed: ") + Math.round(rate * 100) + "%");
             }
         };
         rateBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -247,7 +249,7 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 float volume = volumeBar.getProgress() / 100f;
                 SettingsStore.setTtsVolume(MainActivity.this, volume);
-                volumeLabel.setText("音量：" + Math.round(volume * 100) + "%");
+                volumeLabel.setText(t("音量：", "Volume: ") + Math.round(volume * 100) + "%");
             }
         };
         volumeBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -266,28 +268,30 @@ public class MainActivity extends Activity {
         ttsInfo.setPadding(0, dp(4), 0, dp(8));
         voice.addView(ttsInfo);
 
-        voice.addView(button("TTS 测试", COLOR_FIELD, COLOR_TEXT,
+        voice.addView(button(t("TTS 测试", "Test TTS"), COLOR_FIELD, COLOR_TEXT,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         TtsEngine.get(MainActivity.this).speak(
-                                "你好，我是你的 VR 助手，可以中英混合。", 1.0f);
-                        status.setText("TTS 播放中…");
+                                t("你好，我是你的 VR 助手，可以中英混合。",
+                                        "Hello, I am your VR assistant. I can speak Chinese and English."),
+                                1.0f);
+                        status.setText(t("TTS 播放中…", "TTS playing…"));
                     }
                 }));
         root.addView(voice);
 
         // ---- Wake word ----
         LinearLayout wake = card();
-        wake.addView(section("唤醒词"));
+        wake.addView(section(t("唤醒词", "Wake word")));
         wakeBox = new CheckBox(this);
-        wakeBox.setText("启用自定义唤醒词（常驻监听）");
+        wakeBox.setText(t("启用自定义唤醒词（常驻监听）", "Enable custom wake word (always listening)"));
         wakeBox.setTextColor(COLOR_TEXT);
         wakeBox.setTextSize(14);
         wakeBox.setChecked(SettingsStore.wakeEnabled(this));
         wake.addView(wakeBox);
 
-        wake.addView(label("唤醒词（中文，例如：你好御坂）"));
-        wakeField = field("你好御坂");
+        wake.addView(label(t("唤醒词（中文，例如：你好御坂）", "Wake word (Chinese, e.g. 你好御坂)")));
+        wakeField = field(t("你好御坂", "你好御坂"));
         wakeField.setText(SettingsStore.wakeWord(this));
         wakeField.setSingleLine(true);
         wakeField.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -302,15 +306,16 @@ public class MainActivity extends Activity {
         LinearLayout wakeRow = new LinearLayout(this);
         wakeRow.setOrientation(LinearLayout.HORIZONTAL);
         wakeRow.setPadding(0, dp(8), 0, 0);
-        wakeRow.addView(button("应用唤醒词", COLOR_ACCENT, Color.WHITE,
+        wakeRow.addView(button(t("应用唤醒词", "Apply wake word"), COLOR_ACCENT, Color.WHITE,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { applyWake(true); }
                 }), weight());
-        wakeRow.addView(button("麦克风权限", COLOR_FIELD, COLOR_TEXT,
+        wakeRow.addView(button(t("麦克风权限", "Microphone permission"), COLOR_FIELD, COLOR_TEXT,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         if (hasMic()) {
-                            Toast.makeText(MainActivity.this, "麦克风已授权",
+                            Toast.makeText(MainActivity.this,
+                                    t("麦克风已授权", "Microphone already granted"),
                                     Toast.LENGTH_SHORT).show();
                         } else {
                             requestMic();
@@ -318,77 +323,82 @@ public class MainActivity extends Activity {
                     }
                 }), weight());
         wake.addView(wakeRow);
-        wake.addView(label("唤醒后自动打开面板并开始语音输入。常驻监听会增加耗电；"
-                + "仅支持中文/拼音，英文按字母识别。"));
+        wake.addView(label(t("唤醒后自动打开面板并开始语音输入。常驻监听会增加耗电；"
+                        + "仅支持中文/拼音，英文按字母识别。",
+                "Opening the panel starts voice input automatically. Always-on listening uses more battery; "
+                        + "Chinese/pinyin only, English letters are handled as letter tokens.")));
         root.addView(wake);
 
         // ---- Companion ----
         LinearLayout comp = card();
-        comp.addView(section("陪伴模式（持续激活）"));
+        comp.addView(section(t("陪伴模式（持续激活）", "Companion mode (continuous)")));
         companionBox = new CheckBox(this);
-        companionBox.setText("开启陪伴模式");
+        companionBox.setText(t("开启陪伴模式", "Enable companion mode"));
         companionBox.setTextColor(COLOR_TEXT);
         companionBox.setTextSize(14);
         companionBox.setChecked(SettingsStore.companionEnabled(this));
         comp.addView(companionBox);
 
         proactiveBox = new CheckBox(this);
-        proactiveBox.setText("允许主动吐槽");
+        proactiveBox.setText(t("允许主动吐槽", "Allow proactive comments"));
         proactiveBox.setTextColor(COLOR_TEXT);
         proactiveBox.setTextSize(14);
         proactiveBox.setChecked(SettingsStore.companionProactive(this));
         comp.addView(proactiveBox);
 
         companionToolsBox = new CheckBox(this);
-        companionToolsBox.setText("陪伴模式允许工具调用");
+        companionToolsBox.setText(t("陪伴模式允许工具调用", "Allow tools in companion mode"));
         companionToolsBox.setTextColor(COLOR_TEXT);
         companionToolsBox.setTextSize(14);
         companionToolsBox.setChecked(SettingsStore.companionTools(this));
         comp.addView(companionToolsBox);
 
         saverBox = new CheckBox(this);
-        saverBox.setText("省流模式（VAD 触发 ASR）");
+        saverBox.setText(t("省流模式（VAD 触发 ASR）", "Data saver (VAD-triggered ASR)"));
         saverBox.setTextColor(COLOR_TEXT);
         saverBox.setTextSize(14);
         saverBox.setChecked(SettingsStore.companionSaver(this));
         comp.addView(saverBox);
 
-        comp.addView(label("检测频率下限 / 上限（fps，0.05–1）"));
+        comp.addView(label(t("检测频率下限 / 上限（fps，0.05–1）",
+                "Detection rate min / max (fps, 0.05–1)")));
         checkMinField = numField(String.valueOf(SettingsStore.companionCheckMin(this)));
         checkMaxField = numField(String.valueOf(SettingsStore.companionCheckMax(this)));
         comp.addView(pairRow(checkMinField, checkMaxField));
 
-        comp.addView(label("变化灵敏度（0.05–0.95）"));
+        comp.addView(label(t("变化灵敏度（0.05–0.95）", "Change sensitivity (0.05–0.95)")));
         sensField = numField(String.valueOf(SettingsStore.companionSensitivity(this)));
         comp.addView(sensField);
 
-        comp.addView(label("画面质量宽度（480–1600）"));
+        comp.addView(label(t("画面质量宽度（480–1600）", "Frame width (480–1600)")));
         qualityField = numField(String.valueOf(SettingsStore.companionQuality(this)));
         comp.addView(qualityField);
 
-        comp.addView(label("高清帧最小间隔（秒，3–30）"));
+        comp.addView(label(t("高清帧最小间隔（秒，3–30）", "High-res frame min interval (s, 3–30)")));
         hiGapField = numField(String.valueOf(SettingsStore.companionHiGapSec(this)));
         comp.addView(hiGapField);
 
-        comp.addView(label("高清帧每分钟上限（1–60）"));
+        comp.addView(label(t("高清帧每分钟上限（1–60）", "High-res frames per minute (1–60)")));
         hiPerMinField = numField(String.valueOf(SettingsStore.companionHiPerMin(this)));
         comp.addView(hiPerMinField);
 
-        comp.addView(label("吐槽最短 / 最长间隔（秒，5–600）"));
+        comp.addView(label(t("吐槽最短 / 最长间隔（秒，5–600）",
+                "Comment min / max interval (s, 5–600)")));
         commentMinField = numField(String.valueOf(SettingsStore.companionCommentMinSec(this)));
         commentMaxField = numField(String.valueOf(SettingsStore.companionCommentMaxSec(this)));
         comp.addView(pairRow(commentMinField, commentMaxField));
 
-        comp.addView(label("每分钟吐槽上限（1–6）"));
+        comp.addView(label(t("每分钟吐槽上限（1–6）", "Comments per minute (1–6)")));
         commentRateField = numField(String.valueOf(SettingsStore.companionCommentsPerMin(this)));
         comp.addView(commentRateField);
 
-        comp.addView(label("临时静音用语音控制，例如“安静 2 分钟”或“可以吐槽了”。"));
+        comp.addView(label(t("临时静音用语音控制，例如“安静 2 分钟”或“可以吐槽了”。",
+                "Temporary mute is voice-controlled, e.g. “be quiet for 2 minutes” or “you can comment again”.")));
         root.addView(comp);
 
         // ---- Agent ----
         LinearLayout agent = card();
-        agent.addView(section("助手"));
+        agent.addView(section(t("助手", "Assistant")));
         agent.addView(label("System Prompt"));
         promptField = field("");
         promptField.setText(SettingsStore.systemPrompt(this));
@@ -398,9 +408,9 @@ public class MainActivity extends Activity {
         promptField.setGravity(Gravity.TOP | Gravity.START);
         agent.addView(promptField);
 
-        agent.addView(label("普通模式工具调用轮数"));
+        agent.addView(label(t("普通模式工具调用轮数", "Tool call rounds (normal mode)")));
         toolRoundsSpinner = new Spinner(this);
-        final String[] roundLabels = {"10", "20", "50", "100", "不限"};
+        final String[] roundLabels = {"10", "20", "50", "100", t("不限", "Unlimited")};
         final int[] roundValues = {10, 20, 50, 100, 0};
         ArrayAdapter<String> roundAdapter = new ArrayAdapter<String>(this,
                 android.R.layout.simple_spinner_item, roundLabels) {
@@ -433,12 +443,12 @@ public class MainActivity extends Activity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         row1.setPadding(0, dp(10), 0, 0);
-        row1.addView(button("打开面板", COLOR_ACCENT, Color.WHITE,
+        row1.addView(button(t("打开面板", "Open panel"), COLOR_ACCENT, Color.WHITE,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         save();
                         startService(AgentService.ACTION_SHOW);
-                        status.setText("面板已打开");
+                        status.setText(t("面板已打开", "Panel opened"));
                     }
                 }), new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -448,18 +458,18 @@ public class MainActivity extends Activity {
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
         row2.setPadding(0, dp(8), 0, 0);
-        row2.addView(button("停止面板", COLOR_FIELD, COLOR_TEXT,
+        row2.addView(button(t("停止面板", "Stop panel"), COLOR_FIELD, COLOR_TEXT,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         startService(AgentService.ACTION_HIDE);
-                        status.setText("面板已停止");
+                        status.setText(t("面板已停止", "Panel stopped"));
                     }
                 }), weight());
-        row2.addView(button("清空会话", COLOR_FIELD, 0xFFFF9AA0,
+        row2.addView(button(t("清空会话", "Clear chat"), COLOR_FIELD, 0xFFFF9AA0,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         startService(AgentService.ACTION_CLEAR);
-                        status.setText("会话已清空");
+                        status.setText(t("会话已清空", "Chat cleared"));
                     }
                 }), weight());
         agent.addView(row2);
@@ -467,8 +477,8 @@ public class MainActivity extends Activity {
 
         // ---- Debug ----
         LinearLayout debug = card();
-        debug.addView(section("调试"));
-        debug.addView(button("悬浮窗权限设置", COLOR_FIELD, COLOR_TEXT,
+        debug.addView(section(t("调试", "Debug")));
+        debug.addView(button(t("悬浮窗权限设置", "Overlay permission"), COLOR_FIELD, COLOR_TEXT,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         try {
@@ -476,18 +486,19 @@ public class MainActivity extends Activity {
                                     Uri.parse("package:" + getPackageName()));
                             startActivity(i);
                         } catch (Throwable t) {
-                            Toast.makeText(MainActivity.this, "打开失败: " + t,
+                            Toast.makeText(MainActivity.this,
+                                    t("打开失败: ", "Open failed: ") + t,
                                     Toast.LENGTH_LONG).show();
                         }
                     }
                 }));
-        debug.addView(button("语音开始/停止", COLOR_FIELD, COLOR_TEXT,
+        debug.addView(button(t("语音开始/停止", "Voice start/stop"), COLOR_FIELD, COLOR_TEXT,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         Intent i = new Intent(CommandReceiver.ACTION_VOICE);
                         i.setPackage(getPackageName());
                         sendBroadcast(i);
-                        status.setText("已发送语音切换");
+                        status.setText(t("已发送语音切换", "Voice toggle sent"));
                     }
                 }));
         root.addView(debug);
@@ -505,7 +516,7 @@ public class MainActivity extends Activity {
         saveBar.setOrientation(LinearLayout.HORIZONTAL);
         saveBar.setPadding(dp(20), dp(8), dp(20), dp(12));
         saveBar.setBackgroundColor(COLOR_BG);
-        saveBar.addView(button("保存全部设置", COLOR_ACCENT, Color.WHITE,
+        saveBar.addView(button(t("保存全部设置", "Save all settings"), COLOR_ACCENT, Color.WHITE,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { save(); }
                 }), new LinearLayout.LayoutParams(
@@ -596,7 +607,11 @@ public class MainActivity extends Activity {
             svc.putExtra("enabled", newCompanion);
             startForegroundService(svc);
         }
-        Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, t("已保存", "Saved"), Toast.LENGTH_SHORT).show();
+    }
+
+    private String t(String zh, String en) {
+        return Lang.t(this, zh, en);
     }
 
     private EditText numField(String value) {
@@ -655,9 +670,11 @@ public class MainActivity extends Activity {
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             applyWake(false);
-            Toast.makeText(this, "麦克风已授权", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, t("麦克风已授权", "Microphone granted"),
+                    Toast.LENGTH_SHORT).show();
         } else {
-            Toast.makeText(this, "没有麦克风权限，唤醒词无法使用",
+            Toast.makeText(this, t("没有麦克风权限，唤醒词无法使用",
+                            "Microphone permission missing; wake word is unavailable"),
                     Toast.LENGTH_LONG).show();
             refreshStatus();
         }
@@ -677,8 +694,9 @@ public class MainActivity extends Activity {
             if (error != null) {
                 wakeBox.setChecked(false);
                 on = false;
-                if (wakeStatus != null) wakeStatus.setText("唤醒词无效：" + error);
-                Toast.makeText(this, "唤醒词无效：" + error, Toast.LENGTH_LONG).show();
+                if (wakeStatus != null) wakeStatus.setText(t("唤醒词无效：", "Invalid wake word: ") + error);
+                Toast.makeText(this, t("唤醒词无效：", "Invalid wake word: ") + error,
+                        Toast.LENGTH_LONG).show();
             }
         }
         SettingsStore.setWakeWord(this, word);
@@ -706,19 +724,25 @@ public class MainActivity extends Activity {
 
     private void refreshStatus() {
         boolean system = TtsEngine.get(this).isSystemEngine();
-        status.setText("模型: " + SettingsStore.model(this)
-                + "  ·  思考 " + SettingsStore.thinkingLabel(this)
-                + "  ·  TTS " + (system ? "讯飞" : "离线")
-                + "  ·  陪伴 " + (SettingsStore.companionEnabled(this) ? "开" : "关")
-                + (SettingsStore.apiKey(this).isEmpty() ? "  ·  未设置 Key" : "  ·  Key 已设置"));
+        status.setText(t("模型: ", "Model: ") + SettingsStore.model(this)
+                + t("  ·  思考 ", "  ·  Thinking ")
+                + SettingsStore.thinkingLabel(this)
+                + t("  ·  TTS ", "  ·  TTS ")
+                + (system ? t("讯飞", "iFlytek") : t("离线", "Offline"))
+                + t("  ·  陪伴 ", "  ·  Companion ")
+                + (SettingsStore.companionEnabled(this) ? t("开", "On") : t("关", "Off"))
+                + (SettingsStore.apiKey(this).isEmpty()
+                        ? t("  ·  未设置 Key", "  ·  No API key")
+                        : t("  ·  Key 已设置", "  ·  API key set")));
         if (ttsInfo != null) {
-            ttsInfo.setText("引擎：" + (system
-                    ? "讯飞语音引擎（系统）" : "sherpa-onnx 离线兜底"));
+            ttsInfo.setText(t("引擎：", "Engine: ") + (system
+                    ? t("讯飞语音引擎（系统）", "iFlytek speech engine (system)")
+                    : t("sherpa-onnx 离线兜底", "sherpa-onnx offline fallback")));
         }
         if (wakeStatus != null) {
             String state = WakeWordEngine.get(this).status();
-            wakeStatus.setText("状态：" + state
-                    + (hasMic() ? "" : "  ·  未授权麦克风"));
+            wakeStatus.setText(t("状态：", "Status: ") + state
+                    + (hasMic() ? "" : t("  ·  未授权麦克风", "  ·  Microphone not granted")));
         }
     }
 

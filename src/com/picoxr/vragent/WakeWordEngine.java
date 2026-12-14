@@ -83,7 +83,7 @@ public final class WakeWordEngine {
     private volatile boolean screenOn = true;
     private volatile boolean running = true;
     private volatile boolean listening;
-    private volatile String status = "未启用";
+    private volatile String status = "Disabled";
 
     private Thread thread;
     private volatile AudioRecord record;
@@ -119,6 +119,11 @@ public final class WakeWordEngine {
         this.context = context;
         this.power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         this.audio = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        this.status = t("未启用", "Disabled");
+    }
+
+    private String t(String zh, String en) {
+        return Lang.t(context, zh, en);
     }
 
     public void setListener(Listener l) {
@@ -143,29 +148,29 @@ public final class WakeWordEngine {
         if (!wanted) {
             paused = true;
             releaseRecord();
-            status = "未启用";
+            status = t("未启用", "Disabled");
             return;
         }
         if (!panelActive) {
             paused = true;
             releaseRecord();
-            status = "面板未打开";
+            status = t("面板未打开", "Panel closed");
             return;
         }
         if (!screenOn) {
             paused = true;
             releaseRecord();
-            status = "屏幕已关闭";
+            status = t("屏幕已关闭", "Screen off");
             return;
         }
         if (!hasMicPermission()) {
             paused = true;
             releaseRecord();
-            status = "未授权麦克风";
+            status = t("未授权麦克风", "Microphone not granted");
             return;
         }
         paused = false;
-        status = listening ? "监听中" : "启动中…";
+        status = listening ? t("监听中", "Listening") : t("启动中…", "Starting…");
     }
 
     /**
@@ -178,7 +183,7 @@ public final class WakeWordEngine {
         reloadSpotter = true;
         paused = false;
         releaseRecord();
-        status = wanted ? "重启中…" : "未启用";
+        status = wanted ? t("重启中…", "Restarting…") : t("未启用", "Disabled");
         Log.i(TAG, "wake restart requested");
     }
 
@@ -193,7 +198,7 @@ public final class WakeWordEngine {
         if (!active) {
             paused = true;
             releaseRecord();
-            status = wanted ? "面板未打开" : "未启用";
+            status = wanted ? t("面板未打开", "Panel closed") : t("未启用", "Disabled");
             Log.i(TAG, "panel closed -> wake paused");
         } else {
             Log.i(TAG, "panel open -> wake armed");
@@ -208,7 +213,7 @@ public final class WakeWordEngine {
         if (!on) {
             paused = true;
             releaseRecord();
-            if (wanted) status = "屏幕已关闭";
+            if (wanted) status = t("屏幕已关闭", "Screen off");
             Log.i(TAG, "screen off -> wake paused");
         } else if (wanted && panelActive) {
             reload();
@@ -221,7 +226,7 @@ public final class WakeWordEngine {
         if (value) {
             paused = true;
             releaseRecord();
-            if (wanted && panelActive && screenOn) status = "已暂停（对话中）";
+            if (wanted && panelActive && screenOn) status = t("已暂停（对话中）", "Paused (in conversation)");
         } else {
             paused = false;
             reload();
@@ -260,7 +265,7 @@ public final class WakeWordEngine {
                         reloadSpotter = false;
                         closeSpotter();
                         activeWord = null;
-                        status = "重启中…";
+                        status = t("重启中…", "Restarting…");
                     }
                     if (power != null && !power.isInteractive()) {
                         // Polling only turns capture off. Turning it back on is
@@ -270,14 +275,14 @@ public final class WakeWordEngine {
                     }
                     if (!gateOpen() || paused) {
                         releaseRecord();
-                        if (!wanted) status = "未启用";
-                        else if (!screenOn) status = "屏幕已关闭";
-                        else if (!panelActive) status = "面板未打开";
+                        if (!wanted) status = t("未启用", "Disabled");
+                        else if (!screenOn) status = t("屏幕已关闭", "Screen off");
+                        else if (!panelActive) status = t("面板未打开", "Panel closed");
                         sleep(120);
                         continue;
                     }
                     if (!hasMicPermission()) {
-                        status = "未授权麦克风";
+                        status = t("未授权麦克风", "Microphone not granted");
                         releaseRecord();
                         sleep(800);
                         continue;
@@ -300,18 +305,19 @@ public final class WakeWordEngine {
                     if (record == null) {
                         String other = otherRecorderPackage();
                         if (other != null) {
-                            status = "麦克风被 " + other + " 占用";
+                            status = t("麦克风被 ", "Microphone used by ") + other
+                                    + t(" 占用", "");
                             sleep(1200);
                             continue;
                         }
                         if (!openRecord()) {
-                            status = "麦克风打开失败";
+                            status = t("麦克风打开失败", "Failed to open microphone");
                             sleep(1200);
                             continue;
                         }
                         resetStream();
                         skippingTtsAudio = false;
-                        status = "监听中";
+                        status = t("监听中", "Listening");
                         listening = true;
                         Log.i(TAG, "listening for " + activeWord);
                     }
@@ -334,7 +340,7 @@ public final class WakeWordEngine {
                     if ((++silenceCheckCounter % 10) == 0) {
                         if (isSilenced(r)) {
                             Log.i(TAG, "mic silenced by another app -> release");
-                            status = "麦克风被其他应用占用";
+                            status = t("麦克风被其他应用占用", "Microphone is used by another app");
                             releaseRecord();
                             sleep(1000);
                             continue;
@@ -342,7 +348,8 @@ public final class WakeWordEngine {
                         String other = otherRecorderPackage();
                         if (other != null) {
                             Log.i(TAG, "yielding mic to " + other);
-                            status = "麦克风被 " + other + " 占用";
+                            status = t("麦克风被 ", "Microphone used by ") + other
+                                    + t(" 占用", "");
                             releaseRecord();
                             sleep(1000);
                             continue;
@@ -367,7 +374,8 @@ public final class WakeWordEngine {
                     handleChunk(samples, rms);
                 } catch (Throwable t) {
                     Log.e(TAG, "wake loop error", t);
-                    status = "监听异常: " + t.getMessage();
+                    status = Lang.t(context, "监听异常: ", "Monitor error: ")
+                            + t.getMessage();
                     releaseRecord();
                     sleep(1000);
                 }
@@ -438,7 +446,7 @@ public final class WakeWordEngine {
         Log.i(TAG, "wake word detected: " + keyword);
         paused = true;
         listening = false;
-        status = "已唤醒";
+        status = t("已唤醒", "Wake word detected");
         releaseRecord();
         TtsEngine.get(context).stop();
         Listener l = listener;
@@ -450,19 +458,23 @@ public final class WakeWordEngine {
         try {
             ensureModelFiles();
             String keywordLine = buildKeywordLine(word, tokens(context));
-            if (keywordLine == null) throw new IllegalArgumentException("唤醒词为空");
+            if (keywordLine == null) {
+                throw new IllegalArgumentException(Lang.t(context,
+                        "唤醒词为空", "Wake word is empty"));
+            }
             File kw = new File(modelDir(), KEYWORDS);
             writeText(kw, keywordLine + "\n");
             spotter = createSpotter();
             stream = spotter.createStream("");
             activeWord = word;
-            status = "监听中";
+            status = t("监听中", "Listening");
             Log.i(TAG, "keyword line: " + keywordLine);
             return true;
-        } catch (Throwable t) {
+        } catch (Throwable err) {
             activeWord = null;
-            status = "唤醒词无效: " + shortMessage(t);
-            Log.e(TAG, "init wake word failed: " + word, t);
+            status = Lang.t(context, "唤醒词无效: ", "Invalid wake word: ")
+                    + Lang.localizeError(context, shortMessage(err));
+            Log.e(TAG, "init wake word failed: " + word, err);
             return false;
         }
     }
@@ -526,7 +538,7 @@ public final class WakeWordEngine {
                 if (selfSession >= 0 && c.getClientAudioSessionId() == selfSession) continue;
                 others++;
             }
-            if (others > 0) return "其他应用";
+            if (others > 0) return t("其他应用", "another app");
         } catch (Throwable t) {
             Log.w(TAG, "active recordings query failed", t);
         }
@@ -661,13 +673,17 @@ public final class WakeWordEngine {
 
     /** Returns null if the wake word is supported, otherwise a user-facing error. */
     public static String validateWord(Context context, String word) {
-        if (word == null || word.trim().isEmpty()) return "请输入唤醒词";
+        if (word == null || word.trim().isEmpty()) {
+            return Lang.t(context, "请输入唤醒词", "Enter a wake word");
+        }
         try {
             String line = buildKeywordLine(word.trim(), tokens(context));
-            if (line == null || line.isEmpty()) return "唤醒词无法转换";
+            if (line == null || line.isEmpty()) {
+                return Lang.t(context, "唤醒词无法转换", "Cannot convert wake word");
+            }
             return null;
         } catch (Throwable t) {
-            return shortMessage(t);
+            return Lang.localizeError(context, shortMessage(t));
         }
     }
 

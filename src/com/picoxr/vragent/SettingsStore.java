@@ -37,7 +37,12 @@ public final class SettingsStore {
     /** Thinking / reasoning effort values accepted by OpenCode Go. */
     public static final String DEFAULT_THINKING = "default";
     public static final String[] THINKING_LABELS = {"默认", "低", "高", "最高"};
+    public static final String[] THINKING_LABELS_EN = {"Default", "Low", "High", "Max"};
     public static final String[] THINKING_VALUES = {"default", "low", "high", "max"};
+
+    public static String[] thinkingLabels(Context c) {
+        return Lang.isEnglish(c) ? THINKING_LABELS_EN : THINKING_LABELS;
+    }
 
     /** Models offered in the settings spinner. */
     public static final String[] MODELS = {
@@ -101,12 +106,13 @@ public final class SettingsStore {
 
     public static String thinkingLabel(Context c) {
         String v = thinking(c);
+        String[] labels = thinkingLabels(c);
         for (int i = 0; i < THINKING_VALUES.length; i++) {
             if (THINKING_VALUES[i].equals(v)) {
-                return i < THINKING_LABELS.length ? THINKING_LABELS[i] : v;
+                return i < labels.length ? labels[i] : v;
             }
         }
-        return THINKING_LABELS[0];
+        return labels[0];
     }
 
     public static boolean ttsEnabled(Context c) {

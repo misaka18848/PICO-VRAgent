@@ -279,7 +279,8 @@ public final class AgentOverlay {
                 handler.removeCallbacks(finalSend);
                 handler.removeCallbacks(voiceSendFallback);
                 pendingVoiceSend = false;
-                onError("识别失败 (" + code + ")，请重试");
+                onError(t("识别失败 (", "Recognition failed (") + code
+                        + t(")，请重试", "), please try again"));
                 stopVoice();
                 if (companionActive) {
                     handler.postDelayed(new Runnable() {
@@ -312,7 +313,8 @@ public final class AgentOverlay {
         // Opening the panel always starts a fresh conversation.
         resetConversation();
         if (!Settings.canDrawOverlays(context)) {
-            Toast.makeText(context, "需要悬浮窗权限", Toast.LENGTH_LONG).show();
+            Toast.makeText(context, t("需要悬浮窗权限", "Overlay permission required"),
+                    Toast.LENGTH_LONG).show();
             try {
                 Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + context.getPackageName()));
@@ -344,7 +346,8 @@ public final class AgentOverlay {
             }
         } catch (Throwable t) {
             Log.e(TAG, "add overlay failed", t);
-            Toast.makeText(context, "悬浮窗创建失败: " + t, Toast.LENGTH_LONG).show();
+            Toast.makeText(context, t("悬浮窗创建失败: ", "Failed to create overlay: ") + t,
+                    Toast.LENGTH_LONG).show();
             root = null;
         }
     }
@@ -358,7 +361,8 @@ public final class AgentOverlay {
             if (c != null) c.cancel();
             for (OpenCodeClient.ToolCall call : pendingCalls) {
                 history.add(new OpenCodeClient.Message("tool",
-                        "用户关闭了面板，操作取消。", null, call.id));
+                        t("用户关闭了面板，操作取消。", "User closed the panel; action cancelled."),
+                        null, call.id));
             }
             pendingCalls = null;
             sending = false;
@@ -567,10 +571,10 @@ public final class AgentOverlay {
         confirmBar.addView(confirmText);
         LinearLayout confirmRow = new LinearLayout(context);
         confirmRow.setGravity(Gravity.END);
-        Button cancel = textButton("取消", COLOR_CARD, COLOR_TEXT, new View.OnClickListener() {
+        Button cancel = textButton(t("取消", "Cancel"), COLOR_CARD, COLOR_TEXT, new View.OnClickListener() {
             @Override public void onClick(View v) { rejectPending(); }
         });
-        Button ok = textButton("确认执行", COLOR_DANGER, Color.WHITE, new View.OnClickListener() {
+        Button ok = textButton(t("确认执行", "Confirm"), COLOR_DANGER, Color.WHITE, new View.OnClickListener() {
             @Override public void onClick(View v) { approvePending(); }
         });
         confirmRow.addView(cancel);
@@ -583,7 +587,7 @@ public final class AgentOverlay {
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
 
         input = new EditText(context);
-        input.setHint("点 🎤 说话");
+        input.setHint(t("点 🎤 说话", "Tap 🎤 to talk"));
         input.setHintTextColor(0xFF808080);
         input.setTextColor(COLOR_TEXT);
         input.setTextSize(13);
@@ -707,7 +711,7 @@ public final class AgentOverlay {
         pendingVoiceSend = false;
         voiceMode = true;
         input.setText("");
-        input.setHint("正在听…");
+        input.setHint(t("正在听…", "Listening…"));
         if (requestFocus) requestVoiceFocus(); else abandonVoiceFocus();
         handler.removeCallbacks(startVoiceBroadcast);
         handler.postDelayed(startVoiceBroadcast, 150);
@@ -723,7 +727,7 @@ public final class AgentOverlay {
         sendVoice(ImeVoiceBridge.ACTION_STOP, false);
         abandonVoiceFocus();
         updateMicButton();
-        if (input != null) input.setHint("点 🎤 说话");
+        if (input != null) input.setHint(t("点 🎤 说话", "Tap 🎤 to talk"));
     }
 
     /**
@@ -741,7 +745,7 @@ public final class AgentOverlay {
         abandonVoiceFocus();
         if (input != null) {
             input.setText("");
-            input.setHint("点 🎤 说话");
+            input.setHint(t("点 🎤 说话", "Tap 🎤 to talk"));
         }
         updateMicButton();
         Log.i(TAG, "voice state reset");
@@ -778,13 +782,15 @@ public final class AgentOverlay {
         if (pendingCalls != null) {
             for (OpenCodeClient.ToolCall call : pendingCalls) {
                 history.add(new OpenCodeClient.Message("tool",
-                        "用户停止了任务，操作取消。", null, call.id));
+                        t("用户停止了任务，操作取消。", "User stopped the task; action cancelled."),
+                        null, call.id));
             }
             pendingCalls = null;
         }
         for (OpenCodeClient.ToolCall call : awaitingCalls) {
             history.add(new OpenCodeClient.Message("tool",
-                    "用户停止了任务，操作取消。", null, call.id));
+                    t("用户停止了任务，操作取消。", "User stopped the task; action cancelled."),
+                    null, call.id));
         }
         awaitingCalls.clear();
         hideConfirm();
@@ -793,7 +799,8 @@ public final class AgentOverlay {
         if (notifyUser && streamingView != null) {
             String partial = streamingText == null ? "" : streamingText.toString().trim();
             streamingView.setText(partial.isEmpty()
-                    ? "⏹ 已停止" : partial + "\n\n⏹ 已停止");
+                    ? t("⏹ 已停止", "⏹ Stopped")
+                    : partial + t("\n\n⏹ 已停止", "\n\n⏹ Stopped"));
             streamingView = null;
             streamingText = null;
         }
@@ -934,7 +941,8 @@ public final class AgentOverlay {
 
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
-            onError("请先在设置里填入 OpenCode Go API Key");
+            onError(t("请先在设置里填入 OpenCode Go API Key",
+                    "Set your OpenCode Go API key in Settings first"));
             if (companionActive) startCompanionListening();
             else WakeWordEngine.get(context).setPaused(false);
             return;
@@ -951,7 +959,8 @@ public final class AgentOverlay {
         if ((maxRounds > 0 && round > maxRounds) || round > 1000) {
             setSending(false);
             String limit = maxRounds > 0 ? String.valueOf(maxRounds) : "1000";
-            onError("工具调用次数过多（上限 " + limit + "），已停止");
+            onError(t("工具调用次数过多（上限 ", "Too many tool rounds (limit ")
+                    + limit + t("），已停止", "), stopped"));
             if (companionActive) startCompanionListening();
             else WakeWordEngine.get(context).setPaused(false);
             return;
@@ -959,7 +968,7 @@ public final class AgentOverlay {
         String key = SettingsStore.apiKey(context);
         if (key.isEmpty()) {
             setSending(false);
-            onError("请先在设置里填入 API Key");
+            onError(t("请先在设置里填入 API Key", "Set your API key in Settings first"));
             if (companionActive) startCompanionListening();
             else WakeWordEngine.get(context).setPaused(false);
             return;
@@ -1046,7 +1055,7 @@ public final class AgentOverlay {
                                     setSending(false);
                                     pendingImageBase64 = null;
                                     if (streamingView != null) streamingView.setText("");
-                                    onError("请求失败: " + error.getMessage());
+                                    onError(t("请求失败: ", "Request failed: ") + error.getMessage());
                                     if (companionActive) startCompanionListening();
                                     else WakeWordEngine.get(context).setPaused(false);
                                     return;
@@ -1071,7 +1080,7 @@ public final class AgentOverlay {
         saveHistory();
         if (streamingView != null) {
             if (text.isEmpty()) {
-                streamingView.setText("🔧 准备执行操作…");
+                streamingView.setText(t("🔧 准备执行操作…", "🔧 Preparing action…"));
             } else {
                 streamingView.setText(text);
             }
@@ -1099,7 +1108,7 @@ public final class AgentOverlay {
         String cleaned = watchPolicy.parseAndStrip(full, context);
         applyWatchPolicy();
         String answer = cleaned == null ? "" : cleaned.trim();
-        if (answer.isEmpty()) answer = "(空回复)";
+        if (answer.isEmpty()) answer = t("(空回复)", "(empty reply)");
         if (streamingView != null) streamingView.setText(answer);
         history.add(new OpenCodeClient.Message("assistant", answer));
         saveHistory();
@@ -1147,7 +1156,8 @@ public final class AgentOverlay {
         handler.post(new Runnable() {
             @Override public void run() {
                 if (companionActive && companionPaused) {
-                    addMessage("assistant", "屏幕已亮，说“继续陪伴”恢复");
+                    addMessage("assistant", t("屏幕已亮，说“继续陪伴”恢复",
+                            "Screen is on; say “resume companion” to continue"));
                 }
             }
         });
@@ -1237,9 +1247,10 @@ public final class AgentOverlay {
         screenWatcher.setDiffPaused(true);
         screenWatcher.start();
         updateCompanionUi();
-        addMessage("assistant", "陪伴模式已开启");
+        addMessage("assistant", t("陪伴模式已开启", "Companion mode on"));
         if (!sending && SettingsStore.ttsEnabled(context)) {
-            TtsEngine.get(context).speak("好，我陪你。", SettingsStore.ttsRate(context));
+            TtsEngine.get(context).speak(t("好，我陪你。", "Okay, I'm with you."),
+                    SettingsStore.ttsRate(context));
         }
         Log.i(TAG, "companion entered");
         companionAfterAnswer();
@@ -1289,7 +1300,7 @@ public final class AgentOverlay {
         pendingImageLabel =
                 "这是当前屏幕截图（临时图像，已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
         updateCompanionUi();
-        addMessage("assistant", "陪伴模式已退出");
+        addMessage("assistant", t("陪伴模式已退出", "Companion mode exited"));
         WakeWordEngine.get(context).restart();
         Log.i(TAG, "companion exited cancelTurn=" + cancelTurn);
     }
@@ -1311,9 +1322,10 @@ public final class AgentOverlay {
                 screenWatcher.setDiffPaused(true);
             }
             WakeWordEngine.get(context).setPaused(false);
-            addMessage("assistant", "陪伴模式已暂停");
+            addMessage("assistant", t("陪伴模式已暂停", "Companion mode paused"));
             if (announce && SettingsStore.ttsEnabled(context)) {
-                TtsEngine.get(context).speak("好，先暂停。", SettingsStore.ttsRate(context));
+                TtsEngine.get(context).speak(t("好，先暂停。", "Okay, pausing."),
+                        SettingsStore.ttsRate(context));
             }
         } else {
             WakeWordEngine.get(context).setPaused(true);
@@ -1321,7 +1333,7 @@ public final class AgentOverlay {
                 screenWatcher.setCapturePaused(false);
                 screenWatcher.setDiffPaused(false);
             }
-            addMessage("assistant", "陪伴模式已继续");
+            addMessage("assistant", t("陪伴模式已继续", "Companion mode resumed"));
             startCompanionListening();
         }
     }
@@ -1538,7 +1550,8 @@ public final class AgentOverlay {
 
     private void companionUnavailable(String reason) {
         if (!companionActive) return;
-        String msg = "当前画面受保护或无法获取（" + reason + "），陪伴模式已退出";
+        String msg = t("当前画面受保护或无法获取（", "Current screen is protected or unavailable (")
+                + reason + t("），陪伴模式已退出", "); companion mode exited");
         addMessage("assistant", "⚠️ " + msg);
         if (SettingsStore.ttsEnabled(context)) {
             TtsEngine.get(context).speak(msg, SettingsStore.ttsRate(context));
@@ -1584,12 +1597,14 @@ public final class AgentOverlay {
         companionMuteUntil = until;
         String msg;
         if (until == 0) {
-            msg = "好，恢复主动吐槽";
+            msg = t("好，恢复主动吐槽", "Okay, proactive comments resumed");
         } else if (until >= Long.MAX_VALUE / 4) {
-            msg = "好，我不主动吐槽了";
+            msg = t("好，我不主动吐槽了", "Okay, I'll stop proactive comments");
         } else {
             long sec = Math.max(1, (until - System.currentTimeMillis()) / 1000);
-            msg = "好，安静 " + (sec >= 60 ? (sec / 60) + " 分钟" : sec + " 秒");
+            msg = t("好，安静 ", "Okay, quiet for ") + (sec >= 60
+                    ? (sec / 60) + t(" 分钟", " min")
+                    : sec + t(" 秒", " sec"));
         }
         addMessage("assistant", msg);
         if (announce && SettingsStore.ttsEnabled(context)) {
@@ -1676,7 +1691,7 @@ public final class AgentOverlay {
 
     private void showConfirm(List<OpenCodeClient.ToolCall> calls) {
         StringBuilder sb = new StringBuilder();
-        sb.append("需要确认：\n");
+        sb.append(t("需要确认：\n", "Confirmation required:\n"));
         for (OpenCodeClient.ToolCall c : calls) {
             if (!AgentTools.isDestructive(c.name)) continue;
             sb.append("• ").append(AgentTools.describe(c.name, parseArgs(c.args()))).append('\n');
@@ -1709,7 +1724,7 @@ public final class AgentOverlay {
         if (gen != turnGeneration) return;
         for (OpenCodeClient.ToolCall c : calls) {
             history.add(new OpenCodeClient.Message("tool",
-                    "用户拒绝执行该操作。", null, c.id));
+                    t("用户拒绝执行该操作。", "User rejected the action."), null, c.id));
         }
         saveHistory();
         runTurn(round + 1);
@@ -1850,6 +1865,10 @@ public final class AgentOverlay {
 
     private void onError(String message) {
         addMessage("assistant", "⚠️ " + message);
+    }
+
+    private String t(String zh, String en) {
+        return Lang.t(context, zh, en);
     }
 
     private TextView addMessage(String role, String text) {
