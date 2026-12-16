@@ -383,7 +383,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 模型：`GET /v1/models`
 - 对话：`POST /v1/chat/completions`（SSE，OpenAI 兼容）
 - 用量：`GET /v1/usage`
-- Header：`Authorization`、`User-Agent: PicoVrAgent/1.3.1`、
+- Header：`Authorization`、`User-Agent: PicoVrAgent/1.4.0`、
   `x-opencode-session`（每会话稳定 UUID）
 - 思考强度：默认不发送 `reasoning_effort`；低/高/最高 → `low/high/max`。
 
