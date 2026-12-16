@@ -1,0 +1,22 @@
+{
+  "tools": [
+    {
+      "name": "panel_launch",
+      "description": "Launch an installed app in tablet/panel mode (PICO Panel Touch 6DoF panel) instead of a normal 2D app window. Requires the panel_touch module. Returns the panel id or an error.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App name (Chinese/English) or Android package name"
+          }
+        },
+        "required": ["app"]
+      },
+      "command": "scripts/panel_launch.sh",
+      "timeout": 20000,
+      "root": true,
+      "destructive": false
+    }
+  ]
+}

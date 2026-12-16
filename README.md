@@ -11,9 +11,10 @@ PICO 4 上的 2D 悬浮 Agent：
 - 回复流式显示并自动跟随到底部；▲ 暂停跟随，▼ 回到最新；
 - TTS 使用系统离线 TTS 引擎（讯飞语音引擎，中英混合），sherpa-onnx 兜底，音量 0–100% 可调；
 - 直连 OpenCode Go，默认模型 `deepseek-v4.1-flash`，设置页可切换思考强度（默认/低/高/最高）；
-- 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；
+- 本地 Skills 热加载：新增能力只需 push 文件，不用重新打包；内置 `panel-launch` 可通过 PICO Panel Touch 把应用以“平板模式”启动到 6DoF 面板中；
+- 系统截图工具：`screenshot` / `read_screen` 使用系统截图服务（单眼广角 1920×1920，与头显截图按钮一致）；
 - 设置页/悬浮窗 UI 自动跟随系统语言（中文 / English）；
-- 工具/危险操作二次确认。
+- 工具/危险操作二次确认；`run_command` 可执行 shell 命令，并可设置执行前是否需要用户确认（默认开启）。
 
 ## 悬浮窗里的语音是怎么工作的
 
@@ -83,7 +84,7 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 
 ### 画面感知与主动吐槽
 
-- 新增 `ScreenWatcher`：本地最高 **1 fps** 抓左眼画面，低分辨率用于变化检测；
+- 新增 `ScreenWatcher`：本地最高 **1 fps** 通过系统截图服务抓取单眼广角画面（与截图按钮一致），低分辨率用于变化检测；
 - 画面明显变化时生成一张高清帧；模型通过隐藏控制行调整采样策略：
   ```
   [[watch check=0.5 hi=5 gap=30 detail=low]]
@@ -113,7 +114,7 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | 多应用麦克风共存（音频焦点 + 绕过 IME 窗口） | ✅ |
 | 陪伴模式（常开语音 + 画面感知 + 主动吐槽） | ✅（实验性） |
 | 自然语言陪伴控制（`companion_control`） | ✅ |
-| 画面采样（左眼、本地 1 fps、头动门控、变化高清） | ✅ |
+| 画面采样（系统截图单眼广角、本地 1 fps、头动门控、变化高清） | ✅ |
 | TTS 音量 0–100%（系统/离线引擎） | ✅ |
 | 工具调用轮数可配置（可“不限”） | ✅ |
 | 流式输出自动滚动跟随 | ✅ |
@@ -123,7 +124,9 @@ InputMethod 也不会给它 InputConnection。所以这里**完全绕开 IME 的
 | OpenCode Go 流式对话 + 工具调用 | ✅ |
 | 思考强度切换（reasoning_effort） | ✅ |
 | 工具：应用/窗口/媒体/搜索/设备 | ✅ |
-| 读屏（多模态，阅后即删） | ✅ |
+| 读屏（多模态，系统截图引擎，阅后即删） | ✅ |
+| shell 工具 `run_command`（执行前确认可开关） | ✅ |
+| 平板模式启动（`panel-launch` 技能，依赖 `panel_touch` 模块） | ✅ |
 | 中文/UTF-8 输入（讯飞 IME commitText） | ✅ |
 | 本地技能（热加载，无需重打包） | ✅ |
 | 危险操作二次确认 | ✅ |
@@ -141,11 +144,18 @@ Agent 每次请求都会扫描：
 每个技能一个目录，包含 `SKILL.md`（说明）和可选的 `tools.json` + `scripts/`。
 加新能力只需要 push 文件，不用重新打包。
 
-内置 `app-control` 提供：
+启动/请求时会检查 APK 内置的 `assets/skills`，把**缺失**的内置技能目录补齐到该目录
+（已存在的目录不覆盖，保留用户修改）。
 
-- `app_screen`：截取指定 2D 应用（`NS_APP[package]`）窗口；
-- `app_input`：点击/滑动/长按/按键/文本，执行后自动返回新截图；
-- `app_type`：点输入框 + IME 一次提交 UTF-8/中文 + 可选回车，返回新截图。
+内置技能：
+
+- `app-control` 提供：
+  - `app_screen`：截取指定 2D 应用（`NS_APP[package]`）窗口；
+  - `app_input`：点击/滑动/长按/按键/文本，执行后自动返回新截图；
+  - `app_type`：点输入框 + IME 一次提交 UTF-8/中文 + 可选回车，返回新截图。
+- `panel-launch` 提供：
+  - `panel_launch`：调用 `panel_touch` 模块的 `pt openapp <pkg>`，把应用以**平板模式**
+    启动到 6DoF 面板中（已存在同包名面板时复用；需要安装并启用 `panel_touch` 模块）。
 
 完整格式见 [`SKILLS.md`](SKILLS.md)；PICO VR 系统操作知识见
 [`PICO_SYSTEM.md`](PICO_SYSTEM.md)。
@@ -220,7 +230,9 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 - 陪伴模式：普通唤醒后说“陪我玩会儿赛车游戏”等，模型会判断应用是否已启动，
   未启动才 `open_app`，然后进入陪伴模式；退出/暂停/静音也可直接用自然语言说。
 - 普通模式工具调用轮数可在设置页选 10/20/50/100/不限；不再限制重复工具调用。
-- 模型、思考强度、TTS、语速、TTS 音量、System Prompt、清空会话等在 ⚙ 设置页。
+- “执行命令前需要用户确认”默认开启：`run_command` 会在确认条显示命令，用户确认后才执行；
+  关闭后直接执行。也可用广播切换（见下方调试命令）。
+- 模型、思考强度、TTS、语速、TTS 音量、System Prompt、清空会话、命令确认等在 ⚙ 设置页。
 
 ## 工具
 
@@ -242,14 +254,16 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 | `current_app` | 当前前台应用/窗口 |
 | `get_time` | 当前时间/时区 |
 | `get_battery` | 电量/充电状态 |
-| `screenshot` | 截图保存成文件给用户（模型看不到） |
-| `read_screen` | 读取当前屏幕：临时截图发给模型，**拍完立即删文件**，图像只存在于内存且不写入会话 |
+| `screenshot` | 调用系统截图服务保存到 `Pictures/Screenshots`（与头显截图按钮一致：单眼广角 1920×1920 JPEG，模型看不到） |
+| `read_screen` | 用系统截图引擎抓取当前屏幕（单眼广角 1920×1920），缩放后临时发给模型，**拍完立即删文件**，图像只存在于内存且不写入会话 |
+| `run_command` | 执行 shell 命令并返回 stdout/stderr（默认 `su -c`，`root=false` 时用 `/system/bin/sh`；默认需用户确认，可在设置页关闭） |
 | `ime_text` | 通过讯飞 IME commitText 输入中文/任意 UTF-8（先 tap 输入框） |
 | `list_windows` | 列出打开的 2D 应用窗口（package、displayId、尺寸） |
 | `window_control` | 移动悬浮面板：left/right/up/down/center |
 
 `app-control` 技能还提供 `app_screen` / `app_input` / `app_type` 三个 2D 应用
-截图与控制工具；技能工具是动态加载的，完整说明见 [`SKILLS.md`](SKILLS.md)。
+截图与控制工具；`panel-launch` 技能提供 `panel_launch`（平板模式启动到
+PICO Panel Touch 面板）；技能工具是动态加载的，完整说明见 [`SKILLS.md`](SKILLS.md)。
 
 每轮请求会附带当前前台 Activity、焦点窗口和已打开的 2D 窗口（`NS_APP[pkg]`），
 帮助模型判断应用是否已经启动；`open_app` 自身也会做前台/窗口/2D display 检查，
@@ -271,16 +285,27 @@ adb push opencode_key.txt /sdcard/Android/data/com.picoxr.vragent/files/opencode
 
 模型调用危险工具时，面板底部出现红色确认条（操作描述 + 取消/确认执行），
 确认后才真正执行；拒绝或关闭面板会取消并把结果回传给模型。
+`run_command` 的确认行为由设置页“执行命令前需要用户确认”控制（默认开启）：
+开启时也在确认条显示要执行的命令，关闭后直接执行。
 
 ### 读屏与隐私
 
+`screenshot` / `read_screen`（以及陪伴模式的 `ScreenWatcher`）使用 PICO 系统截图服务
+`com.bytedance.pico.screencapture/.ScreenCaptureService`（action
+`pvr.intent.action.SCREEN_SHOT`，与系统截图按钮相同），得到**单眼右眼广角
+1920×1920** 画面，而不是 `screencap` 的左右双眼拼接图。
+
 `read_screen` 的实现：
 
-1. `screencap` 到 app 私有 cache 目录（`screen-*.png`）；
-2. 只保留左眼画面，缩放到 1280px，转 JPEG；
-3. **立即删除临时 PNG**；
+1. 通过系统截图服务输出临时 JPEG（app 外部 files 目录，静默、不显示 toast）；
+2. 解码并缩放到 1280px，转 JPEG 80；
+3. **立即删除临时文件**；
 4. JPEG 以 base64 只附加到下一轮请求（不写入历史、不落盘）；
-5. 模型答完后清空内存里的 base64。
+5. 模型答完后清空内存里的 base64；
+6. 若系统截图失败（如屏幕熄灭/受保护），回退到 `screencap` 并裁剪单眼右半画面。
+
+`screenshot` 直接触发系统截图按钮同一流程，保存到
+`/storage/emulated/0/Pictures/Screenshots/Screenshot_*.jpeg`。
 
 `deepseek-v4.1-flash` 的 `modalities.input` 包含
 `image/jpeg|png|gif|webp`，可以直接读图。
@@ -335,6 +360,9 @@ adb shell am broadcast -a com.picoxr.vragent.SET_COMPANION \
 # 确认/拒绝危险操作（UI 按钮的等价命令）
 adb shell "am broadcast -a com.picoxr.vragent.CONFIRM --ez approve true -p com.picoxr.vragent"
 
+# 执行命令前是否需要确认（设置页同理）
+adb shell "am broadcast -a com.picoxr.vragent.SET_CMD_CONFIRM --ez enabled true -p com.picoxr.vragent"
+
 # 直接移动面板（WinBridge 命令通道）
 adb shell "am broadcast -a com.picoxr.winbridge.CMD --es pkg com.picoxr.vragent --ef dx -0.08 --ef dy 0.04"
 
@@ -364,7 +392,7 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 ## 已知限制
 
 - 改 hook 后必须重启 IME 进程/设备，否则讯飞进程仍运行旧模块代码。
-- 陪伴模式为实验性：本地 1 fps `screencap` 可能影响部分游戏帧率；不同影视 App 的
+- 陪伴模式为实验性：本地 1 fps 系统截图抓帧可能影响部分游戏帧率；不同影视 App 的
   受保护画面会被判为黑屏并退出陪伴模式；主动吐槽频率仍可能偏多。
 - 陪伴模式的连续 ASR、抓帧和主动模型请求会增加耗电与流量；可在设置里降低检测频率、
   调低吐槽频率或开启省流模式。
@@ -376,6 +404,8 @@ adb logcat -s VrAgentIme VrAgentApi VrAgentUi VrAgentTts VrAgentCmd
 - 系统键盘在独立的 `NS_INPUT_METHOD` 显示上，2D 应用截图里可能看不到光标/键盘；
   这是正常的，点完输入框直接调用 `ime_text` / `app_type` 即可。
 - `FLAG_SECURE` / DRM 应用的 `app_screen` 截图可能黑屏。
+- 系统截图服务可能因屏幕熄灭、受保护内容或忙状态超时；实现会在超时后重置
+  截图服务并回退到 `screencap`。
 - sherpa 兜底的英文（MeloTTS）在 XR2 上较慢（RTF≈3），仅作备用。
 - 手柄快捷键召唤尚未实现。
 - 读屏截图只存在于内存，答完即清；详见“工具”里的 `read_screen`。

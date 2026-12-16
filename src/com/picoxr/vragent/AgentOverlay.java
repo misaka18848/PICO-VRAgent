@@ -90,9 +90,12 @@ public final class AgentOverlay {
     private static final String TOOLS_PROMPT =
             "You are a VR assistant running inside a PICO 4 headset. "
                     + "Use the provided tools to control apps, media, volume, URLs, search and device info. "
+                    + "run_command executes a shell command on the headset and returns its output; it may require "
+                    + "user confirmation in the UI depending on Settings, so call it and wait for the tool result. "
                     + "Destructive tools (uninstall_app, clear_app_data, reboot, shutdown, write_setting, delete_file) "
                     + "are confirmed by the user in the UI: call them and wait for the tool result; never claim success first. "
-                    + "To read the VR view use read_screen; for a 2D app window use app_screen "
+                    + "To read the VR view use read_screen (same monocular wide-angle 1920x1920 system screenshot as "
+                    + "the headset screenshot button); for a 2D app window use app_screen "
                     + "(temporary screenshots are deleted after use). "
                     + "Use companion_control for natural-language requests to accompany the user "
                     + "(for example playing a game together or watching a show together), to stop or "
@@ -109,7 +112,8 @@ public final class AgentOverlay {
                     + "displays created by com.picovr.systemext, named NS_APP[package]. "
                     + "The agent panel is a WinBridge overlay; window_control moves only the agent panel, "
                     + "never another app. "
-                    + "read_screen captures the VR eye buffer (both eyes), not a 2D app; for a 2D app use app_screen. "
+                    + "read_screen uses the system screenshot engine (monocular right-eye wide-angle 1920x1920, "
+                    + "same as the headset screenshot button), not a 2D app; for a 2D app use app_screen. "
                     + "2D app workflow: open_app(app) if needed; wait 1-2s; app_screen(app) (it waits up to 5s "
                     + "for NS_APP[package]); use app_input to tap/swipe in the screenshot's pixel coordinates "
                     + "(origin top-left). app_input returns the updated screenshot automatically; use it to "
@@ -130,7 +134,7 @@ public final class AgentOverlay {
                     + "NS_INPUT_METHOD display, so you may not see a cursor or keyboard inside app_screen; "
                     + "that is normal. If you already tapped the field, ime_text(text) also works. Submit with "
                     + "app_input action=key keycode=66; do not press back just to hide the keyboard. "
-                    + "VR/3D apps cannot be captured by app_screen; use read_screen for the eye buffer and do "
+                    + "VR/3D apps cannot be captured by app_screen; use read_screen for the VR view and do "
                     + "not try to tap their 2D coordinates unless the app is a 2D panel. "
                     + "Media volume is global; app-specific playback controls need app UI taps. "
                     + "The dock is com.pvr.shortcut; do not assume a keyevent can open it.";
@@ -176,7 +180,7 @@ public final class AgentOverlay {
     /** Transient base64 JPEG from read_screen; never written to history. */
     private volatile String pendingImageBase64;
     private String pendingImageLabel =
-            "这是当前屏幕截图（临时图像，已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
+            "这是当前屏幕截图（与系统截图按钮一致的单眼广角画面，临时图像已从磁盘删除）。请阅读屏幕内容并回答用户的问题。";
 
     // ---------------- companion mode ----------------
     private boolean companionActive;
@@ -929,7 +933,7 @@ public final class AgentOverlay {
             } else if (screenWatcher != null) {
                 pendingImageBase64 = screenWatcher.frameAtOrBefore(System.currentTimeMillis());
             }
-            pendingImageLabel = "这是用户开口时的画面（左眼，低分辨率）。"
+            pendingImageLabel = "这是用户开口时的画面（与系统截图一致的单眼广角，低分辨率）。"
                     + "画面中可能包含助手自己的悬浮 UI，请忽略它，不要把它当作游戏/电影内容。";
             companionStartFrame = null;
             companionStartFrameAt = 0;
@@ -1091,7 +1095,7 @@ public final class AgentOverlay {
         pendingGen = gen;
         boolean destructive = false;
         for (OpenCodeClient.ToolCall c : calls) {
-            if (AgentTools.isDestructive(c.name)) { destructive = true; break; }
+            if (AgentTools.isDestructive(context, c.name)) { destructive = true; break; }
         }
         if (destructive) {
             showConfirm(calls);
@@ -1693,7 +1697,7 @@ public final class AgentOverlay {
         StringBuilder sb = new StringBuilder();
         sb.append(t("需要确认：\n", "Confirmation required:\n"));
         for (OpenCodeClient.ToolCall c : calls) {
-            if (!AgentTools.isDestructive(c.name)) continue;
+            if (!AgentTools.isDestructive(context, c.name)) continue;
             sb.append("• ").append(AgentTools.describe(c.name, parseArgs(c.args()))).append('\n');
         }
         confirmText.setText(sb.toString().trim());

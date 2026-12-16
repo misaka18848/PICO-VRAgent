@@ -10,7 +10,7 @@ system prompt 发给模型（`AgentOverlay.PICO_PROMPT`）。
   `NS_APP[package]` 上的浮动面板；
 - Agent 自己的悬浮窗是 WinBridge overlay，`window_control` 只移动 Agent 面板，
   **不能**移动或点击其它应用；
-- `read_screen` 截的是 VR 双眼画面，不是某个 2D 应用；2D 应用要用 `app_screen`。
+- `read_screen` 使用系统截图引擎截取单眼广角 1920×1920 画面（与系统截图按钮一致），不是某个 2D 应用；2D 应用要用 `app_screen`。
 
 ## 2. 2D 应用操作流程
 
@@ -54,6 +54,7 @@ app_input(app, tap/swipe)   # 坐标用截图的像素坐标，原点左上
 - 两次失败就停止，把看到的画面/错误告诉用户；
 - 不要用 `window_control` 控制其它 App；
 - 不要把 VR/3D 应用当成 2D 面板去点坐标；3D 应用用 `read_screen` 看画面。
+- `run_command` 可执行 shell 命令；若设置开启“执行命令前需要用户确认”，调用后会等待用户确认，不要重复调用。
 
 ## 6. 限制
 

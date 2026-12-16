@@ -30,6 +30,7 @@ public final class SettingsStore {
     private static final String KEY_COMPANION_COMMENT_MAX = "companion_comment_max";
     private static final String KEY_COMPANION_COMMENT_RATE = "companion_comment_rate";
     private static final String KEY_TOOL_ROUNDS = "tool_rounds";
+    private static final String KEY_CMD_CONFIRM = "command_confirm";
 
     public static final String DEFAULT_MODEL = "deepseek-v4.1-flash";
     public static final String DEFAULT_WAKE_WORD = "你好御坂";
@@ -288,6 +289,15 @@ public final class SettingsStore {
     public static void setCompanionCommentsPerMin(Context c, int v) {
         prefs(c).edit().putInt(KEY_COMPANION_COMMENT_RATE,
                 Math.max(1, Math.min(6, v))).apply();
+    }
+
+    /** Whether run_command must be confirmed by the user before executing. */
+    public static boolean commandConfirm(Context c) {
+        return prefs(c).getBoolean(KEY_CMD_CONFIRM, true);
+    }
+
+    public static void setCommandConfirm(Context c, boolean on) {
+        prefs(c).edit().putBoolean(KEY_CMD_CONFIRM, on).apply();
     }
 
     /** Tool round limit in normal mode; 0 means unlimited. */

@@ -54,6 +54,7 @@
                 <action android:name="com.picoxr.vragent.WAKE_TEST" />
                 <action android:name="com.picoxr.vragent.SET_WAKE" />
                 <action android:name="com.picoxr.vragent.SET_COMPANION" />
+                <action android:name="com.picoxr.vragent.SET_CMD_CONFIRM" />
             </intent-filter>
         </receiver>
 

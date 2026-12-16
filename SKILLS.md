@@ -8,7 +8,7 @@
 /sdcard/Android/data/com.picoxr.vragent/files/skills/
 ```
 
-首次运行会把 APK 内置的 `assets/skills` 复制到这里；之后可以直接用 adb / 文件管理器增删改。
+启动/请求时会检查 APK 内置的 `assets/skills`，把**缺失**的内置技能目录补齐到这里（已存在的目录不覆盖，保留用户修改）；之后可以直接用 adb / 文件管理器增删改。
 每次请求都会重新扫描目录，所以**不需要重启或重装**。
 
 可选共享目录（如果系统允许读取）：
@@ -107,7 +107,8 @@ IMAGE_BASE64:<base64>
 
 - `IMAGE_FILE` 必须位于 `SKILL_CACHE` 下；
 - Agent 会缩放成最大 1280 宽、JPEG 80，然后**删除源文件**；
-- 截图不会写进历史，也不会持久化。
+- 截图不会写进历史，也不会持久化；
+- 内置 `screenshot` / `read_screen` 使用系统截图服务（与系统截图按钮一致的单眼广角 1920×1920），不再使用左右双眼拼接图；`app_screen` 仍按 `displayId` 截取指定 2D 应用窗口。
 
 ## 内置管理工具
 
@@ -134,7 +135,8 @@ IMAGE_BASE64:<base64>
 
 - `app_screen`：截取指定 2D 应用的 `NS_APP[包名]` 窗口（最多等 5 秒）；
 - `app_input`：`tap` / `swipe` / `long_press` / `key` / `text`，
-  执行后自动返回新的应用截图，模型不需要再单独调用 `app_screen` 验证。
+  执行后自动返回新的应用截图，模型不需要再单独调用 `app_screen` 验证；
+- `app_type`：点击输入框后通过讯飞 IME 提交整段 UTF-8/中文文本。
 
 它通过 `dumpsys display` 找 `NS_APP[包名]` 的 displayId，再执行：
 
@@ -143,6 +145,19 @@ screencap -p -d <displayId> ...
 input -d <displayId> tap x y
 input -d <displayId> swipe x1 y1 x2 y2 300
 ```
+
+## 默认技能：panel-launch
+
+`panel-launch` 提供 `panel_launch(app)`，把应用以**平板模式**启动到
+`panel_touch` 模块创建的 6DoF 面板中（对应资源库长按菜单的“平板模式启动”）：
+
+- `app` 可以是应用名（中/英文）或包名，执行前会先解析成包名；
+- 脚本校验包已安装且 `/data/adb/modules/panel_touch/bin/pt` 存在后执行
+  `pt openapp <pkg>`；
+- 返回 `ok <panelId>`（新建面板）或 `ok <panelId> reused`（复用同包名面板），
+  失败返回 `ERROR: ...`（如未安装 `panel_touch`、包未安装、无启动 Intent）；
+- 面板模式应用不在 `NS_APP[包名]` 虚拟显示上，`app_screen` / `app_input`
+  不适用；需要查看屏幕用 `read_screen`（系统截图），或让用户直接用手追触控面板。
 
 ## 添加新技能
 
@@ -163,4 +178,4 @@ adb shell rm -rf /sdcard/Android/data/com.picoxr.vragent/files/skills/my-skill
 - DRM / `FLAG_SECURE` 应用截图可能黑屏；
 - 目标应用必须先有 `NS_APP[包名]` 的 2D 窗口（先 `open_app`）；
 - 坐标是应用窗口的逻辑坐标，不是 VR 屏幕坐标；
-- 内置的 `app-control` 放在 `assets/skills`，修改它需要重新打包一次；用户自己的技能不需要。
+- 内置的 `app-control` / `panel-launch` 放在 `assets/skills`，修改它们需要重新打包一次；用户自己的技能不需要。

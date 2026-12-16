@@ -69,6 +69,7 @@ public class MainActivity extends Activity {
     private EditText commentMaxField;
     private EditText commentRateField;
     private Spinner toolRoundsSpinner;
+    private CheckBox cmdConfirmBox;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -399,6 +400,15 @@ public class MainActivity extends Activity {
         // ---- Agent ----
         LinearLayout agent = card();
         agent.addView(section(t("助手", "Assistant")));
+        cmdConfirmBox = new CheckBox(this);
+        cmdConfirmBox.setText(t("执行命令前需要用户确认",
+                "Confirm before executing commands"));
+        cmdConfirmBox.setTextColor(COLOR_TEXT);
+        cmdConfirmBox.setTextSize(14);
+        cmdConfirmBox.setChecked(SettingsStore.commandConfirm(this));
+        agent.addView(cmdConfirmBox);
+        agent.addView(label(t("开启：Agent 执行 shell 命令前需确认；关闭：直接执行。",
+                "On: confirm before the agent runs a shell command. Off: run immediately.")));
         agent.addView(label("System Prompt"));
         promptField = field("");
         promptField.setText(SettingsStore.systemPrompt(this));
@@ -573,6 +583,9 @@ public class MainActivity extends Activity {
         SettingsStore.setModel(this, model);
         SettingsStore.setSystemPrompt(this, promptField.getText().toString().trim());
         SettingsStore.setTtsEnabled(this, ttsBox.isChecked());
+        if (cmdConfirmBox != null) {
+            SettingsStore.setCommandConfirm(this, cmdConfirmBox.isChecked());
+        }
         applyWake(false);
 
         SettingsStore.setCompanionProactive(this, proactiveBox.isChecked());

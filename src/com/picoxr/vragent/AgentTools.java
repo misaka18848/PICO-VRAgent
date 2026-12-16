@@ -58,7 +58,10 @@ public final class AgentTools {
         sPendingImage = base64;
     }
 
-    public static boolean isDestructive(String name) {
+    public static boolean isDestructive(Context ctx, String name) {
+        if ("run_command".equals(name)) {
+            return ctx == null || SettingsStore.commandConfirm(ctx);
+        }
         if (SkillManager.isDestructive(name)) return true;
         return "uninstall_app".equals(name)
                 || "clear_app_data".equals(name)
@@ -66,6 +69,11 @@ public final class AgentTools {
                 || "shutdown".equals(name)
                 || "write_setting".equals(name)
                 || "delete_file".equals(name);
+    }
+
+    /** Legacy overload (no settings context): run_command is treated as confirmed. */
+    public static boolean isDestructive(String name) {
+        return isDestructive(null, name);
     }
 
     public static String describe(String name, JSONObject args) {
@@ -80,6 +88,9 @@ public final class AgentTools {
                     + "/" + args.optString("key") + " = " + args.optString("value");
         }
         if ("delete_file".equals(name)) return "删除文件：" + args.optString("path");
+        if ("run_command".equals(name)) {
+            return "执行命令：" + (args == null ? "" : args.optString("command"));
+        }
         return name + " " + (args == null ? "" : args.toString());
     }
 
@@ -141,14 +152,30 @@ public final class AgentTools {
                 schema(new JSONObject(), new String[]{})));
 
         out.add(new OpenCodeClient.ToolDef("screenshot",
-                "Save a screenshot to a file for the user (you cannot see it). "
+                "Save a screenshot to a file for the user (you cannot see it), using the same "
+                        + "system screenshot engine as the headset screenshot button "
+                        + "(monocular wide-angle 1920x1920 JPEG in Pictures/Screenshots). "
                         + "Use read_screen if you need to read what is on screen.",
                 schema(new JSONObject(), new String[]{})));
 
         out.add(new OpenCodeClient.ToolDef("read_screen",
-                "Look at the current screen: captures a temporary screenshot, attaches it to the model, "
-                        + "and deletes the image file immediately after capture.",
+                "Look at the current screen: uses the system screenshot engine "
+                        + "(monocular wide-angle 1920x1920), attaches a downscaled temporary image "
+                        + "to the model and deletes the temp file immediately after capture.",
                 schema(new JSONObject(), new String[]{})));
+
+        JSONObject cmdProps = props("command", "Shell command to execute");
+        try {
+            cmdProps.put("root", prop("boolean",
+                    "Use root shell (su -c), default true. Set false for /system/bin/sh."));
+            cmdProps.put("timeout", prop("integer",
+                    "Timeout in milliseconds, default 15000, min 1000, max 120000"));
+        } catch (Throwable ignored) { }
+        out.add(new OpenCodeClient.ToolDef("run_command",
+                "Execute a shell command on the headset and return its stdout/stderr. "
+                        + "Uses root shell (su -c) by default. If 'confirm before running commands' "
+                        + "is enabled in Settings, the user must confirm before execution.",
+                schema(cmdProps, new String[]{"command"})));
 
         JSONObject winProps = props("action", "left, right, up, down or center");
         try {
@@ -234,6 +261,7 @@ public final class AgentTools {
             if ("get_battery".equals(name)) return getBattery(ctx);
             if ("screenshot".equals(name)) return screenshot(ctx);
             if ("read_screen".equals(name)) return readScreen(ctx);
+            if ("run_command".equals(name)) return runCommand(args);
             if ("window_control".equals(name)) return windowControl(ctx, args);
             if ("ime_text".equals(name)) return imeText(ctx, args.optString("text"));
             if ("companion_control".equals(name)) return companionControl(args);
@@ -684,26 +712,65 @@ public final class AgentTools {
     }
 
     private static String screenshot(Context ctx) {
-        java.io.File f = new java.io.File(ctx.getExternalFilesDir(null),
-                "screenshot-" + System.currentTimeMillis() + ".png");
-        String out = su("screencap -p " + quote(f.getAbsolutePath()), 10000);
-        if (!f.exists()) return "ERROR: screenshot failed " + out;
-        return "OK: " + f.getAbsolutePath();
+        // Same path as the headset's system screenshot button: system capture
+        // service saves a monocular right-eye wide-angle 1920x1920 JPEG into
+        // Pictures/Screenshots with toast and shutter sound.
+        String path = SystemScreenshot.captureDefault(ctx);
+        if (path == null) {
+            return "ERROR: system screenshot failed (is screen capture busy/protected?)";
+        }
+        return "OK: " + path;
     }
 
     /**
      * Capture the screen into memory as a downscaled JPEG and delete the temp
-     * PNG immediately. The image is handed to the model on the next request.
+     * file immediately. Uses the system screenshot engine (monocular wide-angle
+     * 1920x1920) instead of raw screencap (which returns a side-by-side stereo
+     * eye buffer). The image is handed to the model on the next request.
      */
     private static String readScreen(Context ctx) {
         byte[] jpeg = captureScreenJpeg(ctx, 1280, 80);
         if (jpeg == null || jpeg.length == 0) return "ERROR: screenshot failed";
         sPendingImage = Base64.encodeToString(jpeg, Base64.NO_WRAP);
         return "OK: screenshot captured (" + (jpeg.length / 1024)
-                + " KB), attached to the next message; temp file deleted.";
+                + " KB, system monocular wide-angle), attached to the next message; "
+                + "temp file deleted.";
     }
 
     private static byte[] captureScreenJpeg(Context ctx, int maxWidth, int quality) {
+        java.io.File dir = ctx.getExternalFilesDir(null);
+        if (dir == null) dir = ctx.getCacheDir();
+        java.io.File f = new java.io.File(dir,
+                "screen-" + System.currentTimeMillis() + ".jpg");
+        Bitmap bmp = null;
+        Bitmap scaled = null;
+        try {
+            String got = SystemScreenshot.captureToFile(ctx, f, true);
+            if (got == null || !f.exists()) {
+                Log.w(TAG, "system screenshot failed, falling back to screencap");
+                return captureLegacyScreenJpeg(ctx, maxWidth, quality);
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            bmp = BitmapFactory.decodeFile(got, opts);
+            if (bmp == null) return captureLegacyScreenJpeg(ctx, maxWidth, quality);
+            int w = Math.min(maxWidth, bmp.getWidth());
+            int h = bmp.getHeight() * w / bmp.getWidth();
+            scaled = Bitmap.createScaledBitmap(bmp, w, h, true);
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos);
+            return bos.toByteArray();
+        } catch (Throwable t) {
+            Log.e(TAG, "captureScreenJpeg failed", t);
+            return null;
+        } finally {
+            if (scaled != null) scaled.recycle();
+            if (bmp != null && bmp != scaled) bmp.recycle();
+            try { f.delete(); } catch (Throwable ignored) { }
+        }
+    }
+
+    /** Fallback for when the system screenshot service is unavailable. */
+    private static byte[] captureLegacyScreenJpeg(Context ctx, int maxWidth, int quality) {
         java.io.File f = new java.io.File(ctx.getCacheDir(),
                 "screen-" + System.currentTimeMillis() + ".png");
         Bitmap bmp = null;
@@ -721,12 +788,10 @@ public final class AgentTools {
             opts.inSampleSize = sample;
             bmp = BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
             if (bmp == null) return null;
-            // screencap on this headset is a side-by-side stereo eye buffer;
-            // keeping both halves makes text unreadably small for the model.
             Bitmap src = bmp;
             if (bmp.getWidth() >= bmp.getHeight() * 1.8) {
                 int side = bmp.getHeight();
-                src = Bitmap.createBitmap(bmp, 0, 0, side, side);
+                src = Bitmap.createBitmap(bmp, bmp.getWidth() - side, 0, side, side);
             }
             int w = Math.min(maxWidth, src.getWidth());
             int h = src.getHeight() * w / src.getWidth();
@@ -736,14 +801,30 @@ public final class AgentTools {
             scaled.compress(Bitmap.CompressFormat.JPEG, quality, bos);
             return bos.toByteArray();
         } catch (Throwable t) {
-            Log.e(TAG, "captureScreenJpeg failed", t);
+            Log.e(TAG, "captureLegacyScreenJpeg failed", t);
             return null;
         } finally {
             if (scaled != null) scaled.recycle();
             if (bmp != null && bmp != scaled) bmp.recycle();
-            // Privacy: never keep the screenshot on disk.
             try { f.delete(); } catch (Throwable ignored) { }
         }
+    }
+
+    private static final int CMD_OUTPUT_LIMIT = 8000;
+
+    private static String runCommand(JSONObject args) {
+        String cmd = args.optString("command", "");
+        if (cmd == null || cmd.trim().isEmpty()) return "ERROR: command is empty";
+        boolean root = args.optBoolean("root", true);
+        int timeout = args.optInt("timeout", 15000);
+        if (timeout < 1000) timeout = 1000;
+        if (timeout > 120000) timeout = 120000;
+        String out = root ? su(cmd, timeout) : sh(cmd, timeout);
+        if (out == null) out = "";
+        if (out.length() > CMD_OUTPUT_LIMIT) {
+            out = out.substring(0, CMD_OUTPUT_LIMIT) + "\n...(truncated)";
+        }
+        return out.isEmpty() ? "OK" : out;
     }
 
     private static String windowControl(Context ctx, JSONObject args) {

@@ -498,12 +498,18 @@ public final class SkillManager {
 
     private static void ensureDefaults(Context c, File root) {
         try {
-            if (root.isDirectory()) {
-                String[] existing = root.list();
-                if (existing != null && existing.length > 0) return;
-            }
             root.mkdirs();
-            copyAssetDir(c, "skills", root);
+            String[] bundled = c.getAssets().list("skills");
+            if (bundled == null) return;
+            // Install any missing bundled skill without touching existing ones
+            // (so new built-in skills are deployed on upgrade while keeping
+            // user edits to previously installed skills).
+            for (String name : bundled) {
+                File dest = new File(root, name);
+                if (dest.exists()) continue;
+                copyAssetDir(c, "skills/" + name, dest);
+                Log.i(TAG, "installed bundled skill: " + name);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "ensureDefaults failed", t);
         }

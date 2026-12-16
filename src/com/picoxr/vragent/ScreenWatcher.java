@@ -18,10 +18,11 @@ import java.util.ArrayDeque;
 /**
  * Local visual watcher for companion mode.
  *
- * <p>Captures the left-eye view at a model-controlled rate (max 1 fps),
- * computes a cheap change score, and emits a high-resolution frame when the
- * scene changes significantly. Head motion (gyroscope) suppresses false
- * "scene changes". All images are transient and deleted immediately.</p>
+ * <p>Captures the system screenshot view (monocular wide-angle 1920x1920,
+ * same as the headset screenshot button) at a model-controlled rate (max
+ * 1 fps), computes a cheap change score, and emits a high-resolution frame
+ * when the scene changes significantly. Head motion (gyroscope) suppresses
+ * false "scene changes". All images are transient and deleted immediately.</p>
  */
 public final class ScreenWatcher {
 
@@ -237,11 +238,27 @@ public final class ScreenWatcher {
     }
 
     private Bitmap capture() {
+        // Prefer the system screenshot engine: monocular wide-angle 1920x1920
+        // JPEG, identical framing to the headset screenshot button.
+        File dir = context.getExternalFilesDir(null);
+        if (dir == null) dir = context.getCacheDir();
+        File sys = new File(dir, "companion-" + System.currentTimeMillis() + ".jpg");
+        Bitmap bmp = null;
+        try {
+            String got = SystemScreenshot.captureToFile(context, sys, true);
+            if (got != null && sys.exists()) bmp = BitmapFactory.decodeFile(got);
+        } catch (Throwable t) {
+            Log.e(TAG, "system screenshot decode failed", t);
+        } finally {
+            try { if (sys.exists()) sys.delete(); } catch (Throwable ignored) { }
+        }
+        if (bmp != null) return bmp;
+
+        // Fallback: raw screencap (stereo eye buffer; caller crops one eye).
         File f = new File(context.getCacheDir(),
                 "companion-" + System.currentTimeMillis() + ".png");
         String path = f.getAbsolutePath();
         int rc = runSu("screencap -p '" + path + "'", 8000);
-        Bitmap bmp = null;
         try {
             if (rc == 0 && f.exists()) bmp = BitmapFactory.decodeFile(path);
         } catch (Throwable t) {
